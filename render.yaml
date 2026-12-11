@@ -10,7 +10,7 @@ services:
     autoDeploy: true
     envVars:
       - key: NODE_VERSION
-        value: 20.11.1
+        value: 20.19.0
       - key: BIZ_TZ
         value: Africa/Harare
       - key: DB_PATH

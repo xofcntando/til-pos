@@ -192,7 +192,7 @@ services:
     autoDeploy: true
     envVars:
       - key: NODE_VERSION
-        value: 20.11.1
+        value: 20.19.0
       - key: BIZ_TZ
         value: Africa/Harare
       - key: DB_PATH
@@ -207,7 +207,8 @@ Steps:
 
 1. Push this repository to GitHub.
 2. In Render: **New → Blueprint**, point it at the repo. Render reads `render.yaml`.
-3. Wait for the build. `better-sqlite3` compiles against Node 20.11.1 during `npm install`.
+3. Wait for the build. On Node 20, `better-sqlite3` downloads a **prebuilt binary** — no
+   compiler runs, so `npm install` finishes in about a second.
 4. Open the URL, tap the brand five times, sign in as `Ntando` / `mods`, and change the password.
 
 > **Use a plan with a disk.** The free plan has an ephemeral filesystem — the SQLite file would
@@ -216,6 +217,57 @@ Steps:
 
 Set `ADMIN_USER` / `ADMIN_PASS` in the Render dashboard if you want non-default first-run
 credentials. They are only read when the database is first created.
+
+### 9.1 Creating the service by hand (Web Service, not Blueprint)
+
+If you use **New → Web Service** instead of **New → Blueprint**, `render.yaml` is ignored and
+every setting has to be typed in. Use exactly these:
+
+| Field | Value |
+| ----- | ----- |
+| Language / Runtime | `Node` |
+| Build Command | `npm install` |
+| Start Command | `npm start` |
+| Health Check Path | `/api/health` |
+
+**Environment → Add Environment Variable** (all three are required):
+
+| Key | Value |
+| --- | ----- |
+| `NODE_VERSION` | `20.19.0` |
+| `DB_PATH` | `/var/data/til.db` |
+| `BIZ_TZ` | `Africa/Harare` |
+
+**Disks → Add Disk:** Name `til-data`, Mount Path `/var/data`, Size `1 GB`.
+The disk only exists on **Starter** ($7/mo) or higher; the free tier cannot mount one.
+
+### 9.2 Troubleshooting the build
+
+**`better-sqlite3` fails with `'class v8::Object' has no member named 'GetPrototype'`**
+
+Render picked a Node version newer than the one `better-sqlite3` supports, so it tried to
+compile the native addon from source against a V8 API that no longer exists. This project pins
+Node to 20 in three places so it cannot happen:
+
+- `package.json` → `"engines": { "node": "20.x" }`
+- `.node-version` → `20.19.0`
+- `render.yaml` → `NODE_VERSION: 20.19.0`
+
+If you created the service by hand, the `.node-version` file and `render.yaml` are both
+ignored — you **must** add `NODE_VERSION=20.19.0` in the dashboard's Environment tab and then
+**Manual Deploy → Clear build cache & deploy**. Without the env var, Render falls back to the
+newest Node release and the build fails again.
+
+**Build succeeds but the deploy still runs old code**
+
+Render deploys the commit that existed when the deploy was triggered. After pushing, open the
+service and hit **Manual Deploy → Deploy latest commit**, and confirm the commit hash in the
+log matches `git log -1` on your machine.
+
+**Data disappears after every deploy**
+
+`DB_PATH` is pointing at ephemeral storage, or no disk is mounted. It must be
+`/var/data/til.db` with a 1 GB disk mounted at `/var/data`.
 
 ---
 
