@@ -1,4 +1,4 @@
-# TIL — Till Operator System
+# Ntando Till — Till Operator System
 
 **One till (POS) platform for every premises in the group** — Chicken Inn, Chicken Slice,
 Pizza Inn, Creamy Inn and Baker's Inn — with a cashier till, a kitchen display, and a

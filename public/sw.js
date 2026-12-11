@@ -2,7 +2,7 @@
    offline still opens the till. Sales themselves are queued by offline.js. */
 'use strict';
 
-const VERSION = 'til-v5-1';
+const VERSION = 'ntando-v5-2';
 const SHELL = `${VERSION}-shell`;
 const DATA = `${VERSION}-data`;
 

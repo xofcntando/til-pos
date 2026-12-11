@@ -548,7 +548,7 @@ module.exports = function register(app, ctx) {
 <table><thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Unit cost</th><th class="n">Line total</th></tr></thead>
 <tbody>${rows}</tbody><tfoot><tr><td colspan="3">Total</td><td class="n">${sym}${v.total.toFixed(2)}</td></tr></tfoot></table>
 ${v.note ? `<p class="note">${esc(v.note)}</p>` : ''}
-<footer>TIL - Built by NK-Mods x Ntandomods</footer>
+<footer>Ntando Till - Built by NK-Mods x Ntandomods</footer>
 <script src="/po-print.js"></script></body></html>`);
   });
 };

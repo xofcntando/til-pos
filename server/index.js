@@ -155,7 +155,7 @@ const ROLES = ['admin', 'manager', 'operator', 'kitchen'];
 app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
-    app: 'TIL — Till Operator System',
+    app: 'Ntando Till — Till Operator System',
     version: 3,
     by: 'NK-Mods x Ntandomods',
     timezone: TZ,
@@ -1214,7 +1214,7 @@ app.get('/invoice/:token', (req, res) => {
   ${order.loyalty_redeemed > 0 ? `<div class="row"><span>Points redeemed</span><span>-${order.loyalty_redeemed}</span></div>` : ''}
   <div class="rule"></div>
   <div class="foot">${e(premises.receipt_footer || bc.receipt_footer || 'Thank you for your business.\nKeep this invoice for any queries.')}
-    <br><br>TIL · Till Operator System<br>NK-Mods x Ntandomods</div>
+    <br><br>Ntando Till · Till Operator System<br>NK-Mods x Ntandomods</div>
   <div class="barcode">${e(order.ref)}</div>
 </div>
 ${auto ? '<script>window.addEventListener("load",function(){setTimeout(function(){window.print();},350);});</script>' : ''}
