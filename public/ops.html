@@ -1,0 +1,9 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ntando Till · Backups &amp; Reports</title>
+<style>body{margin:0;background:#0b0e13;color:#e8ecf2;font:16px/1.5 system-ui,sans-serif}main{max-width:720px;margin:0 auto;padding:28px 20px}
+.card{background:#141923;border:1px solid #232b3a;border-radius:14px;padding:16px 18px;margin-top:14px}button{background:#ff7a18;color:#1a1005;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer;margin:4px 6px 4px 0}
+input{background:#0b0e13;color:#fff;border:1px solid #232b3a;border-radius:8px;padding:8px}#rep{background:#fff;color:#000;border-radius:10px;padding:14px;margin-top:12px}a{color:#ffb02e}</style></head><body><main>
+<h1>Backups &amp; daily report</h1><p>Admin only - <a href="/">sign in first</a>, then reload this page.</p>
+<div class="card"><b>Status</b><div id="st">Loading...</div></div>
+<div class="card"><b>Backup</b><br><button id="bk">Download backup now</button><br><small>Also saved nightly on the server (last 14 kept) and emailed if email is set up.</small></div>
+<div class="card"><b>Daily close report</b><br><input type="date" id="d"> <button id="view">View</button><button id="send">Email it to me</button><div id="msg"></div><div id="rep" hidden></div></div>
+</main><script src="/ops.js"></script></body></html>

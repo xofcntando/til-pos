@@ -1217,7 +1217,7 @@ app.get('/invoice/:token', (req, res) => {
     <br><br>Ntando Till · Till Operator System<br>NK-Mods x Ntandomods</div>
   <div class="barcode">${e(order.ref)}</div>
 </div>
-${auto ? '<script>window.addEventListener("load",function(){setTimeout(function(){window.print();},350);});</script>' : ''}
+${auto ? '<script src="/po-print.js"></script>' : ''}
 </body></html>`);
 });
 
@@ -1266,6 +1266,8 @@ app.use(express.static(PUBLIC_DIR, { extensions: ['html'] }));
 app.get(['/backoffice', '/backoffice/*'], (req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });
+
+try { require('./ops')(app, { requireAdmin, requireBackOffice, fail }); } catch (e) { console.error('[til] ops module failed to load:', e.message); }
 
 app.use('/api', (req, res) => fail(res, 404, 'Unknown API route'));
 app.get('*', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));

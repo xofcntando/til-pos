@@ -796,7 +796,10 @@ function showReceipt(res) {
       <div class="field" style="margin-top:18px">
         <label>Printer link</label>
         <input class="input mono" id="invLink" readonly value="${esc(absolute)}" style="font-size:11.5px" />
-      </div>` : ''}`;
+      </div>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:13px">
+        <input type="checkbox" id="autoPrintChk" ${localStorage.getItem('til_autoprint') === '1' ? 'checked' : ''} />
+        Auto-print receipt after every sale (this till)</label>` : ''}`;
 
   openModal({
     title: 'Receipt',
@@ -810,6 +813,18 @@ function showReceipt(res) {
   });
 
   if (absolute) {
+    $('#autoPrintChk').addEventListener('change', (e) => {
+      localStorage.setItem('til_autoprint', e.target.checked ? '1' : '0');
+      if (e.target.checked) printFrame();
+    });
+    const printFrame = () => {
+      const f = document.createElement('iframe');
+      f.style.cssText = 'position:fixed;width:0;height:0;border:0;opacity:0';
+      f.src = invoiceUrl + '?auto=1';
+      document.body.appendChild(f);
+      setTimeout(() => f.remove(), 60000);
+    };
+    if (localStorage.getItem('til_autoprint') === '1') printFrame();
     $('#copyInv').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(absolute);

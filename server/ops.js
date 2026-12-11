@@ -1,0 +1,115 @@
+'use strict';
+/* Ops: nightly backups, daily close report (email), admin download.
+   Env: RESEND_API_KEY, REPORT_EMAIL_TO (comma list), REPORT_FROM, REPORT_HOUR (default 23), BACKUP_KEEP (default 14) */
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+const { db, DB_PATH } = require('./db');
+const { bizDate, TZ } = require('./helpers');
+
+const BACKUP_DIR = process.env.BACKUP_DIR || path.join(path.dirname(DB_PATH), 'backups');
+const KEEP = Number(process.env.BACKUP_KEEP) || 14;
+const REPORT_HOUR = process.env.REPORT_HOUR === undefined ? 23 : Number(process.env.REPORT_HOUR);
+const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+db.exec('CREATE TABLE IF NOT EXISTS ops_log (k TEXT PRIMARY KEY, v TEXT)');
+const getLog = (k) => (db.prepare('SELECT v FROM ops_log WHERE k=?').get(k) || {}).v;
+const setLog = (k, v) => db.prepare('INSERT INTO ops_log(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k, String(v));
+
+function localParts() {
+  const f = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hour12: false });
+  return { hour: Number(f.format(new Date())) % 24, date: bizDate() };
+}
+
+async function makeBackup() {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+  const file = path.join(BACKUP_DIR, `til-${stamp}.db`);
+  await db.backup(file);
+  const gz = file + '.gz';
+  fs.writeFileSync(gz, zlib.gzipSync(fs.readFileSync(file)));
+  fs.unlinkSync(file);
+  const all = fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.db.gz')).sort();
+  all.slice(0, Math.max(0, all.length - KEEP)).forEach((f) => fs.unlinkSync(path.join(BACKUP_DIR, f)));
+  return gz;
+}
+
+function buildReport(date) {
+  const prem = db.prepare('SELECT id, name, brand FROM premises WHERE active = 1 ORDER BY name').all();
+  const sym = '$';
+  const m = (n) => sym + (Number(n) || 0).toFixed(2);
+  let grand = { sales: 0, orders: 0, exp: 0 };
+  let html = `<div style="font-family:Arial,sans-serif;max-width:640px"><h2>Daily close - ${esc(date)}</h2>`;
+  const text = [`DAILY CLOSE ${date}`];
+  for (const p of prem) {
+    const t = db.prepare(`SELECT COUNT(*) c, COALESCE(SUM(total),0) s, COALESCE(SUM(discount),0) d FROM orders WHERE premises_id=? AND biz_date=? AND status='paid'`).get(p.id, date);
+    const v = db.prepare(`SELECT COUNT(*) c, COALESCE(SUM(total),0) s FROM orders WHERE premises_id=? AND biz_date=? AND status='void'`).get(p.id, date);
+    const pm = db.prepare(`SELECT payment_method pm, COALESCE(SUM(total),0) s FROM orders WHERE premises_id=? AND biz_date=? AND status='paid' GROUP BY payment_method`).all(p.id, date);
+    const sh = db.prepare(`SELECT s.*, u.full_name FROM shifts s JOIN users u ON u.id=s.operator_id WHERE s.premises_id=? AND s.biz_date=?`).all(p.id, date);
+    let ex = 0;
+    try { ex = db.prepare(`SELECT COALESCE(SUM(amount),0) a FROM expenses WHERE premises_id=? AND biz_date=? AND voided=0`).get(p.id, date).a; } catch (e) { /* no expenses table */ }
+    grand.sales += t.s; grand.orders += t.c; grand.exp += ex;
+    const open = sh.filter((s) => s.status === 'open').length;
+    const varTot = sh.reduce((a, s) => a + (s.variance || 0), 0);
+    html += `<h3 style="margin-bottom:4px">${esc(p.name)}</h3><table cellpadding="4" style="border-collapse:collapse;font-size:14px">
+<tr><td>Sales</td><td><b>${m(t.s)}</b> (${t.c} orders)</td></tr>
+<tr><td>Payments</td><td>${pm.map((x) => esc(x.pm) + ' ' + m(x.s)).join(' | ') || '-'}</td></tr>
+<tr><td>Discounts</td><td>${m(t.d)}</td></tr>
+<tr><td>Voids</td><td${v.c ? ' style="color:#c00"' : ''}>${v.c} (${m(v.s)})</td></tr>
+<tr><td>Expenses</td><td>${m(ex)}</td></tr>
+<tr><td>Cash variance</td><td${Math.abs(varTot) > 0.009 ? ' style="color:#c00"' : ''}>${m(varTot)} across ${sh.length} shift(s)${open ? ` - <b>${open} still OPEN</b>` : ''}</td></tr></table>`;
+    sh.filter((s) => Math.abs(s.variance || 0) > 0.009).forEach((s) => { html += `<div style="color:#c00;font-size:13px">&bull; ${esc(s.full_name)}: variance ${m(s.variance)}</div>`; });
+    text.push(`${p.name}: sales ${m(t.s)} (${t.c}), voids ${v.c}, expenses ${m(ex)}, variance ${m(varTot)}${open ? `, ${open} OPEN shift(s)` : ''}`);
+  }
+  html += `<hr><h3>Group total: ${m(grand.sales)} sales, ${grand.orders} orders, ${m(grand.exp)} expenses</h3></div>`;
+  text.push(`GROUP: sales ${m(grand.sales)}, orders ${grand.orders}, expenses ${m(grand.exp)}`);
+  return { html, text: text.join('\n'), subject: `Ntando Till daily close ${date} - ${m(grand.sales)}` };
+}
+
+async function sendEmail(subject, html, attachments) {
+  const key = process.env.RESEND_API_KEY, to = (process.env.REPORT_EMAIL_TO || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!key || !to.length) return { sent: false, reason: 'Set RESEND_API_KEY and REPORT_EMAIL_TO in Render environment' };
+  const r = await fetch('https://api.resend.com/emails', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: process.env.REPORT_FROM || 'Ntando Till <onboarding@resend.dev>', to, subject, html, attachments })
+  });
+  if (!r.ok) return { sent: false, reason: 'Email provider error ' + r.status + ' ' + (await r.text()).slice(0, 200) };
+  return { sent: true };
+}
+
+async function runNightly(date, force) {
+  const out = {};
+  const gz = await makeBackup();
+  out.backup = path.basename(gz);
+  const rep = buildReport(date);
+  const size = fs.statSync(gz).size;
+  const att = size < 12 * 1024 * 1024 ? [{ filename: path.basename(gz), content: fs.readFileSync(gz).toString('base64') }] : undefined;
+  out.email = await sendEmail(rep.subject, rep.html, att);
+  if (out.email.sent || !force) setLog('last_nightly', date);
+  return out;
+}
+
+module.exports = function mountOps(app, { requireAdmin, requireBackOffice, fail }) {
+  app.get('/api/ops/report', requireBackOffice, (req, res) => {
+    const r = buildReport(String(req.query.date || bizDate()));
+    res.type('html').send(r.html);
+  });
+  app.post('/api/ops/report/send', requireAdmin, async (req, res) => {
+    try { const rep = buildReport(String((req.body || {}).date || bizDate())); res.json(await sendEmail(rep.subject, rep.html)); }
+    catch (e) { fail(res, 500, e.message); }
+  });
+  app.get('/api/ops/backup', requireAdmin, async (req, res) => {
+    try { const gz = await makeBackup(); res.download(gz, path.basename(gz)); } catch (e) { fail(res, 500, e.message); }
+  });
+  app.get('/api/ops/status', requireAdmin, (req, res) => {
+    const files = fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.db.gz')).sort() : [];
+    res.json({ backups: files, last_nightly: getLog('last_nightly') || null, email_configured: !!(process.env.RESEND_API_KEY && process.env.REPORT_EMAIL_TO), report_hour: REPORT_HOUR, tz: TZ });
+  });
+
+  setInterval(async () => {
+    try {
+      const { hour, date } = localParts();
+      if (hour === REPORT_HOUR && getLog('last_nightly') !== date) { await runNightly(date, false); console.log('[til] nightly backup+report done', date); }
+    } catch (e) { console.error('[til] nightly failed', e.message); }
+  }, 5 * 60 * 1000);
+};
