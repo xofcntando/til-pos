@@ -175,6 +175,7 @@ module.exports = function register(app, ctx) {
     for (const it of items) {
       const menu = getItem.get(Number(it.id), req.user.premises_id);
       if (!menu) return fail(res, 400, `Item ${it.id} is not on this premises' menu`);
+      if (!offlineAt && menu.sold_out_date === bizDate()) return fail(res, 409, `${menu.name} is sold out`);
       const qty = Math.max(1, Math.min(999, parseInt(it.qty, 10) || 1));
       const lineTotal = money(menu.price * qty);
       subtotal = money(subtotal + lineTotal);

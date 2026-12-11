@@ -333,16 +333,28 @@ app.post('/api/me/secret', requireAuth, (req, res) => {
 /* Operator till                                                       */
 /* ================================================================== */
 
-app.get('/api/menu', requireRole('operator'), (req, res) => {
-  const rows = db.prepare(
-    'SELECT id, category, name, price FROM menu_items WHERE premises_id = ? AND active = 1 ORDER BY sort, id'
-  ).all(req.user.premises_id);
-  res.json(rows);
-});
+try { db.exec('ALTER TABLE menu_items ADD COLUMN sold_out_date TEXT'); } catch (_) { /* already there */ }
 
-for (const col of ['mobile_expected', 'mobile_counted', 'mobile_variance']) {
-  try { db.exec(`ALTER TABLE shifts ADD COLUMN ${col} REAL`); } catch (_) { /* already there */ }
+/* "Sold out" lasts until the end of the business day, then the item is back automatically. */
+function menuRows(premisesId) {
+  const today = bizDate();
+  return db.prepare(
+    'SELECT id, category, name, price, sold_out_date FROM menu_items WHERE premises_id = ? AND active = 1 ORDER BY sort, id'
+  ).all(premisesId).map((r) => ({ id: r.id, category: r.category, name: r.name, price: r.price, sold_out: r.sold_out_date === today }));
 }
+app.get('/api/menu', requireRole('operator'), (req, res) => res.json(menuRows(req.user.premises_id)));
+app.get('/api/menu/all', requireRole('operator', 'kitchen', 'manager'), (req, res) => {
+  if (!req.user.premises_id) return res.json([]);
+  res.json(menuRows(req.user.premises_id));
+});
+app.post('/api/menu/:id/sold-out', requireRole('operator', 'kitchen', 'manager'), (req, res) => {
+  const item = db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?').get(Number(req.params.id), req.user.premises_id);
+  if (!item) return fail(res, 404, 'Item not found');
+  const on = !!(req.body || {}).sold_out;
+  db.prepare('UPDATE menu_items SET sold_out_date = ? WHERE id = ?').run(on ? bizDate() : null, item.id);
+  audit(req.user, on ? 'SOLD_OUT' : 'BACK_IN_STOCK', item.name, undefined, item.premises_id);
+  res.json({ ok: true, sold_out: on });
+});
 
 app.get('/api/shift/current', requireRole('operator'), (req, res) => {
   const shift = db.prepare(
@@ -449,6 +461,7 @@ app.post('/api/orders', requireRole('operator'), (req, res) => {
   for (const it of items) {
     const menu = getItem.get(Number(it.id), req.user.premises_id);
     if (!menu) return fail(res, 400, `Item ${it.id} is not on this premises' menu`);
+    if (menu.sold_out_date === bizDate()) return fail(res, 409, `${menu.name} is sold out`);
     const qty = Math.max(1, Math.min(99, parseInt(it.qty, 10) || 1));
     const lineTotal = money(menu.price * qty);
     subtotal = money(subtotal + lineTotal);

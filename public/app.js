@@ -501,7 +501,8 @@ function renderMenu() {
   }
   grid.innerHTML = items.map((m) => {
     const inCart = state.cart.get(m.id);
-    return `<button class="menu-card" data-id="${m.id}">
+    return `<button class="menu-card${m.sold_out ? ' sold-out' : ''}" data-id="${m.id}">
+      ${m.sold_out ? '<span class="mc-sold">SOLD OUT</span>' : ''}
       ${inCart ? `<span class="mc-badge">${inCart.qty}</span>` : ''}
       <span class="mc-cat">${esc(m.category)}</span>
       <span class="mc-name">${esc(m.name)}</span>
@@ -514,6 +515,7 @@ function renderMenu() {
 function addToCart(id) {
   const item = state.menu.find((m) => m.id === id);
   if (!item) return;
+  if (item.sold_out) { toast(item.name + ' is sold out', 'warn'); return; }
   const line = state.cart.get(id);
   if (line) line.qty += 1;
   else state.cart.set(id, { item, qty: 1 });

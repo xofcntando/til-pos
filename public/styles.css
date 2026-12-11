@@ -892,3 +892,6 @@ table.data td.num, table.data th.num { text-align: right; font-family: var(--mon
   body { background: #fff; color: #000; overflow: visible; }
   .topbar, .cart-pane, .menu-pane, .bo-sidebar, .bo-topbar, #toastWrap { display: none !important; }
 }
+
+.menu-card.sold-out { opacity: .38; filter: grayscale(1); }
+.menu-card .mc-sold { position: absolute; top: 10px; right: 10px; font-size: 10px; font-weight: 800; letter-spacing: .06em; background: #b91c1c; color: #fff; border-radius: 6px; padding: 2px 6px; }
