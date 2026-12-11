@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
-const { makeSalt, hashSecret, nowISO, bizDate } = require('./helpers');
+const { makeSalt, hashSecret, nowISO } = require('./helpers');
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'til.db');
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -12,6 +12,31 @@ const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
+/* ------------------------------------------------------------------ */
+/* Schema versioning — v2 rebuilds the database (no real data exists   */
+/* yet, and v1 shipped demo premises that must not survive).           */
+/* ------------------------------------------------------------------ */
+
+const SCHEMA_VERSION = 2;
+const currentVersion = db.pragma('user_version', { simple: true });
+
+if (currentVersion < SCHEMA_VERSION) {
+  db.exec(`
+    DROP TABLE IF EXISTS order_items;
+    DROP TABLE IF EXISTS orders;
+    DROP TABLE IF EXISTS shifts;
+    DROP TABLE IF EXISTS menu_items;
+    DROP TABLE IF EXISTS sessions;
+    DROP TABLE IF EXISTS audit_log;
+    DROP TABLE IF EXISTS users;
+    DROP TABLE IF EXISTS premises;
+  `);
+  if (currentVersion > 0) {
+    console.log(`[til] migrating schema v${currentVersion} -> v${SCHEMA_VERSION} (database rebuilt)`);
+  }
+  db.pragma(`user_version = ${SCHEMA_VERSION}`);
+}
+
 db.exec(`
 CREATE TABLE IF NOT EXISTS premises (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -19,18 +44,22 @@ CREATE TABLE IF NOT EXISTS premises (
   name        TEXT NOT NULL,
   brand       TEXT NOT NULL,
   city        TEXT,
-  active      INTEGER NOT NULL DEFAULT 1
+  address     TEXT,
+  phone       TEXT,
+  active      INTEGER NOT NULL DEFAULT 1,
+  created_at  TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS users (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   username    TEXT UNIQUE NOT NULL,
   full_name   TEXT NOT NULL,
-  role        TEXT NOT NULL DEFAULT 'operator',   -- operator | manager | admin
-  premises_id INTEGER REFERENCES premises(id),
+  role        TEXT NOT NULL DEFAULT 'operator',   -- admin | manager | operator | kitchen
+  premises_id INTEGER REFERENCES premises(id),    -- NULL only for admin
   secret_hash TEXT NOT NULL,
   salt        TEXT NOT NULL,
   active      INTEGER NOT NULL DEFAULT 1,
+  theme       TEXT NOT NULL DEFAULT 'midnight',
   created_at  TEXT NOT NULL
 );
 
@@ -62,13 +91,14 @@ CREATE TABLE IF NOT EXISTS shifts (
   counted_cash  REAL,
   expected_cash REAL,
   variance      REAL,
-  status        TEXT NOT NULL DEFAULT 'open',      -- open | closed
+  status        TEXT NOT NULL DEFAULT 'open',
   notes         TEXT
 );
 
 CREATE TABLE IF NOT EXISTS orders (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   ref            TEXT UNIQUE NOT NULL,
+  invoice_token  TEXT UNIQUE NOT NULL,
   premises_id    INTEGER NOT NULL REFERENCES premises(id),
   shift_id       INTEGER REFERENCES shifts(id),
   operator_id    INTEGER NOT NULL REFERENCES users(id),
@@ -81,7 +111,8 @@ CREATE TABLE IF NOT EXISTS orders (
   payment_method TEXT NOT NULL,
   tendered       REAL,
   change_due     REAL,
-  status         TEXT NOT NULL DEFAULT 'paid',     -- paid | void
+  status         TEXT NOT NULL DEFAULT 'paid',
+  kitchen_status TEXT NOT NULL DEFAULT 'new',   -- new | preparing | ready | served
   note           TEXT
 );
 
@@ -106,28 +137,24 @@ CREATE TABLE IF NOT EXISTS audit_log (
   amount      REAL
 );
 
-CREATE INDEX IF NOT EXISTS idx_orders_bizdate  ON orders(biz_date);
-CREATE INDEX IF NOT EXISTS idx_orders_premises ON orders(premises_id);
-CREATE INDEX IF NOT EXISTS idx_orders_shift    ON orders(shift_id);
-CREATE INDEX IF NOT EXISTS idx_items_order     ON order_items(order_id);
-CREATE INDEX IF NOT EXISTS idx_shifts_bizdate  ON shifts(biz_date);
-CREATE INDEX IF NOT EXISTS idx_audit_at        ON audit_log(at);
+CREATE INDEX IF NOT EXISTS idx_orders_bizdate   ON orders(biz_date);
+CREATE INDEX IF NOT EXISTS idx_orders_premises  ON orders(premises_id);
+CREATE INDEX IF NOT EXISTS idx_orders_shift     ON orders(shift_id);
+CREATE INDEX IF NOT EXISTS idx_orders_token     ON orders(invoice_token);
+CREATE INDEX IF NOT EXISTS idx_orders_kitchen   ON orders(kitchen_status);
+CREATE INDEX IF NOT EXISTS idx_items_order      ON order_items(order_id);
+CREATE INDEX IF NOT EXISTS idx_shifts_bizdate   ON shifts(biz_date);
+CREATE INDEX IF NOT EXISTS idx_audit_at         ON audit_log(at);
+CREATE INDEX IF NOT EXISTS idx_users_premises   ON users(premises_id);
+CREATE INDEX IF NOT EXISTS idx_menu_premises    ON menu_items(premises_id);
 `);
 
 /* ------------------------------------------------------------------ */
-/* Seed data                                                           */
+/* Brand menu templates — applied when a premises is created.          */
+/* These are templates, not premises: nothing is seeded automatically. */
 /* ------------------------------------------------------------------ */
 
-const PREMISES = [
-  { code: 'CI-HRE',  name: 'Chicken Inn — Harare CBD',     brand: 'Chicken Inn',  city: 'Harare' },
-  { code: 'CI-BUL',  name: 'Chicken Inn — Bulawayo Centre', brand: 'Chicken Inn',  city: 'Bulawayo' },
-  { code: 'CS-AVD',  name: 'Chicken Slice — Avondale',      brand: 'Chicken Slice', city: 'Harare' },
-  { code: 'PI-BOR',  name: 'Pizza Inn — Borrowdale',        brand: 'Pizza Inn',    city: 'Harare' },
-  { code: 'CR-WGT',  name: 'Creamy Inn — Westgate',         brand: 'Creamy Inn',   city: 'Harare' },
-  { code: 'BI-MUT',  name: "Baker's Inn — Mutare",          brand: "Baker's Inn",  city: 'Mutare' }
-];
-
-const MENUS = {
+const MENU_TEMPLATES = {
   'Chicken Inn': [
     ['Chicken', '2 Piece Chicken & Chips', 5.00],
     ['Chicken', '3 Piece Chicken & Chips', 6.50],
@@ -187,55 +214,28 @@ const MENUS = {
   ]
 };
 
-const USERS = [
-  { username: 'admin',   full_name: 'Group Administrator', role: 'admin',   premises: null,     secret: 'Admin@123' },
-  { username: 'manager', full_name: 'Group Operations Manager', role: 'manager', premises: null,  secret: 'Manager@123' },
-  { username: 'ci01',    full_name: 'Tendai Moyo',   role: 'operator', premises: 'CI-HRE', secret: '1234' },
-  { username: 'ci02',    full_name: 'Rudo Chikafu',  role: 'operator', premises: 'CI-HRE', secret: '2345' },
-  { username: 'ci03',    full_name: 'Sipho Ndlovu',  role: 'operator', premises: 'CI-BUL', secret: '7890' },
-  { username: 'cs01',    full_name: 'Nyasha Banda',  role: 'operator', premises: 'CS-AVD', secret: '3456' },
-  { username: 'pi01',    full_name: 'Farai Mutasa',  role: 'operator', premises: 'PI-BOR', secret: '4567' },
-  { username: 'cr01',    full_name: 'Tanaka Zhou',   role: 'operator', premises: 'CR-WGT', secret: '5678' },
-  { username: 'bi01',    full_name: 'Chipo Marufu',  role: 'operator', premises: 'BI-MUT', secret: '6789' }
-];
+const BRANDS = Object.keys(MENU_TEMPLATES);
+
+/* ------------------------------------------------------------------ */
+/* Seed: the one and only administrator. No premises, no demo stores.  */
+/* ------------------------------------------------------------------ */
 
 function seed() {
-  const count = db.prepare('SELECT COUNT(*) AS c FROM premises').get().c;
-  if (count > 0) return;
+  const admins = db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").get().c;
+  if (admins > 0) return;
 
-  const insertPremises = db.prepare(
-    'INSERT INTO premises (code, name, brand, city) VALUES (?, ?, ?, ?)'
-  );
-  const insertMenu = db.prepare(
-    'INSERT INTO menu_items (premises_id, category, name, price, sort) VALUES (?, ?, ?, ?, ?)'
-  );
-  const insertUser = db.prepare(
-    'INSERT INTO users (username, full_name, role, premises_id, secret_hash, salt, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  );
+  const username = process.env.ADMIN_USER || 'Ntando';
+  const secret = process.env.ADMIN_PASS || 'mods';
+  const salt = makeSalt();
 
-  const tx = db.transaction(() => {
-    const idByCode = {};
-    for (const p of PREMISES) {
-      const info = insertPremises.run(p.code, p.name, p.brand, p.city);
-      idByCode[p.code] = info.lastInsertRowid;
-      const menu = MENUS[p.brand] || [];
-      menu.forEach((row, i) => {
-        insertMenu.run(info.lastInsertRowid, row[0], row[1], row[2], i);
-      });
-    }
-    for (const u of USERS) {
-      const salt = makeSalt();
-      insertUser.run(
-        u.username, u.full_name, u.role,
-        u.premises ? idByCode[u.premises] : null,
-        hashSecret(u.secret, salt), salt, nowISO()
-      );
-    }
-  });
-  tx();
-  console.log('[til] seeded premises, menus and users');
+  db.prepare(
+    `INSERT INTO users (username, full_name, role, premises_id, secret_hash, salt, active, theme, created_at)
+     VALUES (?,?,?,?,?,?,1,'midnight',?)`
+  ).run(username, 'Ntando', 'admin', null, hashSecret(secret, salt), salt, nowISO());
+
+  console.log(`[til] created administrator "${username}"`);
 }
 
 seed();
 
-module.exports = { db, DB_PATH };
+module.exports = { db, DB_PATH, MENU_TEMPLATES, BRANDS };

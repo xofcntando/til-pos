@@ -1,8 +1,8 @@
 # TIL — Till Operator System
 
-**A single till (POS) platform for every premises in the group** — Chicken Inn, Chicken Slice,
-Pizza Inn, Creamy Inn and Baker's Inn — with an operator-facing till and a **concealed
-back-office** for managers and administrators.
+**One till (POS) platform for every premises in the group** — Chicken Inn, Chicken Slice,
+Pizza Inn, Creamy Inn and Baker's Inn — with a cashier till, a kitchen display, and a
+**concealed back office** for managers and administrators.
 
 > Built by **NK-Mods x Ntandomods**
 
@@ -13,74 +13,152 @@ back-office** for managers and administrators.
 ### Operator till (what a cashier sees)
 - Sign in by **premises → your name → 4-digit PIN** (no usernames to remember, no passwords on the floor).
 - **Open a shift** with an opening cash float.
-- Ring sales from a **premises-specific menu** (each store only sees its own brand's items).
+- Ring sales from a **premises-specific menu** — each store only ever sees its own brand's items.
 - Quantity controls, line discounts, live totals.
-- **Take payment** by cash, card, mobile money or voucher — with quick-cash buttons and
-  automatic change calculation.
-- On-screen receipt with order reference and change due.
-- **Close the shift** with a cash-up: counted cash vs. expected cash, with the variance
-  calculated to the cent.
+- **Take payment** by cash, card, mobile money or voucher — with quick-cash buttons and automatic change.
+- On-screen receipt with an order reference and a **printable invoice link** (see §6).
+- **Close the shift** with a cash-up: counted cash vs. expected cash, variance calculated to the cent.
 
-### Back office (concealed — see §3)
+### Kitchen display (separate login)
+- A dedicated **Kitchen** tab on the login screen — only kitchen staff of the selected
+  premises can sign in.
+- A three-column board: **New orders → Preparing → Ready to serve**.
+- One tap per stage. The board polls every 10 seconds, and every bump is written to the audit trail.
+- Elapsed time per ticket so the line can see what is ageing.
+
+### Back office (concealed — see §4)
 - **Dashboard** — gross sales, average ticket, discounts, active tills, sales-by-hour chart,
   payment mix, top sellers, 14-day trend, per-premises performance, recent transactions.
 - **Sales** — every transaction for any date, filterable, with **void** (audit-logged).
 - **Shifts & cash-up** — float, expected, counted and variance per shift, flagged red/amber/green.
-- **Premises** — all stores, sales today, enable/disable (admin only).
-- **Staff** — operators, managers, administrators and their premises.
-- **Audit trail** — every login, failed login, sale, void, shift open/close and premises change.
+- **Premises** — create and edit stores, enable/disable, and **pre-load a brand menu template**
+  so a new store's till works the moment it is created (admin only to create/edit).
+- **Staff** — create and edit operator, kitchen, manager and admin accounts; reset PINs and
+  passwords. Managers can only create till and kitchen accounts for their own store.
+- **Menu** — full item CRUD per premises: add, edit, hide/show and delete items and prices.
+- **Audit trail** — every login, failed login, wrong-premises attempt, sale, void, shift
+  open/close, kitchen status change, user and premises change.
 - **CSV export** of any day's sales.
 
 ### Cross-cutting
-- Multi-premises from one deployment — one URL serves the whole group.
-- Role separation: `operator` (own till only), `manager` (all premises, read + void),
-  `admin` (everything, incl. enabling/disabling premises).
-- Sessions are HttpOnly cookies, 12-hour expiry, revoked on sign-out.
+- **Hard premises isolation.** A user is bound to exactly one premises and the *server* — not
+  the interface — refuses every request for another store. Query parameters like
+  `?premises_id=2` are ignored for scoped users; the scope is read from the session.
+- **Five themes** — Midnight, Daylight, Slate, Ember and Mint — switchable from the header of
+  every screen or from the account panel, and remembered per user.
+- **Roles:** `operator` (own till only), `kitchen` (own kitchen board only),
+  `manager` (own premises: reporting, voids, staff and menu), `admin` (everything, all stores).
+- Sessions are `HttpOnly; SameSite=Lax` cookies with a 12-hour expiry, revoked on sign-out.
 - PINs and passwords are stored as **scrypt hashes with per-user salts** — never in plain text.
+- Login is **rate-limited** (8 failures per 10 minutes per IP + username).
 - All reporting days are computed in the business timezone (`Africa/Harare` by default).
+- Security headers (CSP, `X-Frame-Options`, `nosniff`, referrer and permissions policies) on every response.
 
 ---
 
-## 2. Demo accounts
+## 2. First run
 
-| Role | Username | Secret | Premises |
-|---|---|---|---|
-| Admin | `admin` | `Admin@123` | all |
-| Manager | `manager` | `Manager@123` | all |
-| Operator | `ci01` | `1234` | Chicken Inn — Harare CBD |
-| Operator | `ci02` | `2345` | Chicken Inn — Harare CBD |
-| Operator | `ci03` | `7890` | Chicken Inn — Bulawayo Centre |
-| Operator | `cs01` | `3456` | Chicken Slice — Avondale |
-| Operator | `pi01` | `4567` | Pizza Inn — Borrowdale |
-| Operator | `cr01` | `5678` | Creamy Inn — Westgate |
-| Operator | `bi01` | `6789` | Baker's Inn — Mutare |
+The database starts **completely empty** — no demo premises, no fake staff. On first boot the
+system creates exactly one account:
 
-**Change these before going live.** See §6.
+| Username | Password | Role  |
+| -------- | -------- | ----- |
+| `Ntando` | `mods`    | admin |
 
----
+Override these with the `ADMIN_USER` and `ADMIN_PASS` environment variables before the first
+boot if you want different credentials. **Change the admin password after your first sign-in**
+(Account → Change secret).
 
-## 3. The concealed back-office login
+From there, an admin:
 
-There is **no visible link** anywhere on the till screen. An ordinary operator only ever sees
-premises → name → PIN. The back office is reached by any of these:
-
-| Method | How |
-|---|---|
-| **Keyboard** | `Ctrl + Shift + B` (or `Cmd + Shift + B` on macOS) from any screen |
-| **Tap gesture** | Tap the **TIL logo lockup** in the top-left of the login screen **5 times quickly** |
-| **Long press** | Press and hold the *“Built by NK-Mods x Ntandomods”* footer line for **1.2 seconds** |
-| **Hotspot** | Tap the **invisible 56×56 px area in the bottom-right corner** of the login panel (works on tablets) |
-| **Direct URL** | Navigate to `/backoffice` (or add `#backoffice` to the root URL) |
-
-Once revealed, it asks for a **manager or administrator username and password**. Operator
-accounts are explicitly rejected with *“This account has no back-office access”*, and every
-attempt — successful or not — lands in the audit trail.
-
-To change the gestures, edit `installSecretEntry()` in `public/app.js`.
+1. Opens **Premises → New premises**, picks the brand, and ticks *pre-load the brand menu template*.
+2. Opens **Staff → New account** and creates a manager, then till and kitchen logins for that store.
+3. Hands the till PINs to the cashiers and the kitchen PINs to the line.
 
 ---
 
-## 4. Run it locally
+## 3. Getting to the back office
+
+The back office is deliberately not linked from the till. Any of these open it:
+
+- **Ctrl + Shift + B** on any screen.
+- **Five quick taps** on the TIL brand lockup on the login screen.
+- **A 1.2-second long-press** on the "NK-Mods x Ntandomods" footer credit.
+- Navigating directly to **`/backoffice`**.
+
+Only `manager` and `admin` accounts can sign in there.
+
+---
+
+## 4. Roles at a glance
+
+| Capability                        | operator | kitchen | manager | admin |
+| --------------------------------- | :------: | :-----: | :-----: | :---: |
+| Ring sales at own premises        |    ✓     |         |         |   ✓   |
+| Open / close own shift            |    ✓     |         |         |   ✓   |
+| Kitchen board at own premises     |          |    ✓    |    ✓    |   ✓   |
+| Back office — own premises        |          |         |    ✓    |   ✓   |
+| Void a sale                       |          |         |    ✓    |   ✓   |
+| Manage menu for own premises      |          |         |    ✓    |   ✓   |
+| Create till / kitchen accounts    |          |         |    ✓    |   ✓   |
+| Create manager / admin accounts   |          |         |         |   ✓   |
+| Create / edit premises            |          |         |         |   ✓   |
+| See every premises                |          |         |         |   ✓   |
+
+---
+
+## 5. Themes
+
+Five complete palettes are defined as CSS custom-property sets on `[data-theme]`:
+
+`midnight` (default) · `daylight` · `slate` · `ember` · `mint`
+
+Switch from the **◐ Theme** button in any header, or from **Account**. The choice is saved to
+`users.theme` and mirrored to `localStorage` so it survives a reload before the session loads.
+
+---
+
+## 6. Invoices and printer links
+
+Every completed sale gets a random 32-character `invoice_token`. The receipt modal shows the
+full URL and two buttons:
+
+- **Print** — opens `/invoice/<token>?auto=1`, which renders an **80 mm thermal receipt**
+  (brand header, store address and phone, invoice number, cashier, payment method, itemised
+  lines, totals, tendered, change) and fires the browser print dialog.
+- **Copy link** — copies the same URL to the clipboard so it can be pasted into WhatsApp,
+  emailed, or sent to a Bluetooth/network receipt printer driver.
+
+The invoice page is public (the token is the secret) and needs no login, so it can be opened on
+any phone at the counter.
+
+---
+
+## 7. Tech stack
+
+- **Node.js 20+** and **Express 4**
+- **SQLite** through `better-sqlite3` (WAL mode) — a single file, no external database
+- **Vanilla JS** single-page app — no build step, no bundler, no framework
+- Hand-written CSS with a theme-token system
+- `scrypt` password hashing from Node's `crypto`
+
+```
+til-pos/
+├── server/
+│   ├── index.js      Express app, all routes, auth, scoping, audit
+│   ├── db.js         Schema, migrations (PRAGMA user_version), brand menu templates
+│   └── helpers.js    Timezone-aware dates, hashing, ids, money rounding
+├── public/
+│   ├── index.html    All screens in one document
+│   ├── app.js        SPA logic
+│   └── styles.css    Theme tokens + layout
+├── render.yaml       Render blueprint (web service + persistent disk)
+└── package.json
+```
+
+---
+
+## 8. Run locally
 
 ```bash
 npm install
@@ -88,118 +166,156 @@ npm start
 # → http://localhost:3000
 ```
 
-The SQLite database is created and seeded automatically at `data/til.db` on first boot.
+The database is created at `./data/til.db` on first boot. Set `DB_PATH` to put it elsewhere and
+`BIZ_TZ` to change the business timezone.
 
-Environment variables (all optional):
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `PORT` | `3000` | HTTP port (Render sets this automatically) |
-| `DB_PATH` | `./data/til.db` | SQLite file location |
-| `BIZ_TZ` | `Africa/Harare` | Timezone used to define a “business day” |
-
----
-
-## 5. Deploy to Render
-
-### Option A — Blueprint (recommended, one click)
-
-1. Push this folder to a GitHub/GitLab repository.
-2. In Render: **New → Blueprint**, select the repo.
-3. Render reads `render.yaml` and creates the web service **plus a 1 GB persistent disk**
-   mounted at `/var/data`, with `DB_PATH=/var/data/til.db` already wired up.
-4. Click **Apply**. First build takes ~2 minutes (it compiles `better-sqlite3`).
-5. Your app is live at `https://<service-name>.onrender.com`.
-
-### Option B — Manual web service
-
-1. **New → Web Service**, connect the repo.
-2. Runtime **Node**, Build Command `npm install`, Start Command `npm start`.
-3. Add environment variables: `BIZ_TZ=Africa/Harare`, `DB_PATH=/var/data/til.db`.
-4. **Add a Disk**: name `til-data`, mount path `/var/data`, 1 GB.
-5. Health check path: `/api/health`.
-
-### ⚠️ About persistence
-
-Render's **free** plan has an ephemeral filesystem — the SQLite file is wiped on every
-deploy or restart, so all sales data would be lost. Use the **Starter** plan (or higher) with
-the disk configured above, which is what `render.yaml` does by default. If you must stay on
-free, change the plan in `render.yaml` to `free` and remove the `disk:` block, accepting that
-data resets on redeploy.
-
-The app also runs happily on Railway, Fly.io, a VPS, or any Docker host — it is a single
-Node process with no external services.
-
----
-
-## 6. Before going live
-
-1. **Change every seeded password.** The simplest path is to delete `data/til.db` and edit the
-   `USERS` array in `server/db.js`, then let it re-seed.
-2. **Serve over HTTPS** (Render does this automatically) so session cookies are protected.
-3. **Set `BIZ_TZ`** to your real trading timezone if it is not Harare.
-4. **Back up the disk** — the SQLite file is the whole business record.
-5. Consider adding per-user PIN change and a staff editor in the back office (the schema
-   already supports it).
-
----
-
-## 7. API reference (all JSON, cookie-authenticated)
-
-| Method | Path | Role | Purpose |
-|---|---|---|---|
-| GET | `/api/health` | public | Liveness + business date |
-| GET | `/api/premises` | public | Active premises for the login screen |
-| GET | `/api/operators?premises_id=` | public | Operator names at a premises |
-| POST | `/api/login` | public | `{mode:'operator'\|'backoffice', username, secret, premises_id}` |
-| POST | `/api/logout` | any | Revoke session |
-| GET | `/api/me` | any | Current user, premises, open shift |
-| GET | `/api/menu` | operator | Menu for the operator's premises |
-| GET | `/api/shift/current` | operator | Open shift + running totals |
-| POST | `/api/shift/open` | operator | `{opening_float}` |
-| POST | `/api/shift/close` | operator | `{counted_cash, notes}` → expected + variance |
-| POST | `/api/orders` | operator | `{items:[{id,qty}], discount, payment_method, tendered}` |
-| GET | `/api/orders/mine` | operator | Today's orders for this operator |
-| GET | `/api/backoffice/overview?date=` | manager/admin | Dashboard payload |
-| GET | `/api/backoffice/series?days=` | manager/admin | Daily sales trend |
-| GET | `/api/backoffice/orders?date=&premises_id=` | manager/admin | Transaction list |
-| POST | `/api/backoffice/orders/:id/void` | manager/admin | Void a sale (audited) |
-| GET | `/api/backoffice/audit` | manager/admin | Audit trail |
-| GET | `/api/backoffice/staff` | manager/admin | Staff directory |
-| POST | `/api/backoffice/premises/:id/toggle` | admin | Enable/disable a premises |
-| GET | `/api/backoffice/export.csv?date=` | manager/admin | CSV download |
-
----
-
-## 8. Project layout
-
-```
-til-pos/
-├── render.yaml            # Render blueprint (web service + persistent disk)
-├── package.json
-├── server/
-│   ├── index.js           # Express app, auth, all API routes
-│   ├── db.js              # Schema, seeding (premises, menus, users)
-│   └── helpers.js         # scrypt hashing, timezone-aware dates, cookies
-└── public/
-    ├── index.html         # Login + till + back office shells
-    ├── styles.css         # Design system
-    └── app.js             # SPA logic, concealed entry, charts
+```bash
+DB_PATH=/var/data/til.db BIZ_TZ=Africa/Harare npm start
 ```
 
 ---
 
-## 9. Security notes
+## 9. Deploy to Render
 
-- Secrets are hashed with `scrypt` (64-byte output, 16-byte random salt per user) and compared
-  with `timingSafeEqual`.
-- Session tokens are 64 hex characters from `crypto.randomBytes`, stored server-side and sent
-  as `HttpOnly; SameSite=Lax` cookies.
-- Every state-changing action is written to `audit_log` with user, premises, amount and detail.
-- Failed logins are recorded, which gives you a brute-force signal.
-- The back-office gate is **concealment plus authorisation** — hiding the link is convenience,
-  not security. The real control is the role check on every `/api/backoffice/*` route.
+`render.yaml` is a ready blueprint:
+
+```yaml
+services:
+  - type: web
+    name: til-pos
+    runtime: node
+    plan: starter
+    region: frankfurt
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 20.11.1
+      - key: BIZ_TZ
+        value: Africa/Harare
+      - key: DB_PATH
+        value: /var/data/til.db
+    disk:
+      name: til-data
+      mountPath: /var/data
+      sizeGB: 1
+```
+
+Steps:
+
+1. Push this repository to GitHub.
+2. In Render: **New → Blueprint**, point it at the repo. Render reads `render.yaml`.
+3. Wait for the build. `better-sqlite3` compiles against Node 20.11.1 during `npm install`.
+4. Open the URL, tap the brand five times, sign in as `Ntando` / `mods`, and change the password.
+
+> **Use a plan with a disk.** The free plan has an ephemeral filesystem — the SQLite file would
+> be wiped on every deploy and restart. The blueprint uses `starter` with a 1 GB disk at
+> `/var/data`, which keeps `til.db` across deploys.
+
+Set `ADMIN_USER` / `ADMIN_PASS` in the Render dashboard if you want non-default first-run
+credentials. They are only read when the database is first created.
 
 ---
 
-*TIL v1.0 — designed and built by **NK-Mods x Ntandomods**.*
+## 10. API surface
+
+All routes are JSON. Authentication is the session cookie.
+
+| Method | Path | Who |
+| ------ | ---- | --- |
+| GET | `/api/health` | public |
+| GET | `/api/premises` | public (id, code, name, brand, city only) |
+| GET | `/api/staff?premises_id=&role=` | public (operator/kitchen names only) |
+| POST | `/api/login` | public — `{ mode, username, secret, premises_id }` |
+| POST | `/api/logout` | any |
+| GET | `/api/me` | any signed-in |
+| PATCH | `/api/me/theme` | any signed-in |
+| POST | `/api/me/secret` | any signed-in |
+| GET | `/api/menu` | operator |
+| GET/POST | `/api/shift/current`, `/api/shift/open`, `/api/shift/close` | operator |
+| POST | `/api/orders` | operator |
+| GET | `/api/orders/mine` | operator |
+| GET | `/api/kitchen/orders` | kitchen, manager, admin |
+| PATCH | `/api/kitchen/orders/:id` | kitchen, manager, admin |
+| GET | `/api/backoffice/overview` | manager, admin (scoped) |
+| GET | `/api/backoffice/series` | manager, admin (scoped) |
+| GET | `/api/backoffice/orders` | manager, admin (scoped) |
+| POST | `/api/backoffice/orders/:id/void` | manager, admin (scoped) |
+| GET | `/api/backoffice/audit` | manager, admin (scoped) |
+| GET | `/api/backoffice/staff` | manager, admin (scoped) |
+| GET | `/api/backoffice/export.csv` | manager, admin (scoped) |
+| GET | `/api/manage/brands` | manager, admin |
+| GET | `/api/manage/premises` | manager, admin (scoped) |
+| POST/PATCH | `/api/manage/premises` | **admin only** |
+| POST/PATCH | `/api/manage/users` | manager, admin (managers limited to till/kitchen) |
+| POST | `/api/manage/users/:id/secret` | manager, admin (scoped) |
+| GET/POST/PATCH/DELETE | `/api/manage/menu` | manager, admin (scoped) |
+| GET | `/api/invoice/:token` | public |
+| GET | `/invoice/:token` | public — printable 80 mm receipt |
+
+---
+
+## 11. Data model
+
+```
+premises   id, code (unique), name, brand, city, address, phone, active, created_at
+users      id, username (unique), full_name, role, premises_id, secret_hash, salt,
+           active, theme, created_at
+shifts     id, premises_id, user_id, opened_at, closed_at, float, counted, expected,
+           variance, status
+orders     id, ref, premises_id, shift_id, user_id, subtotal, discount, total,
+           payment_method, tendered, change_due, status, kitchen_status,
+           invoice_token (unique), created_at
+order_items id, order_id, menu_item_id, name, price, qty, line_total
+menu_items id, premises_id, category, name, price, active, sort
+sessions   token, user_id, expires_at
+audit_log  id, at, user_id, username, action, detail, premises_id, amount
+```
+
+`PRAGMA user_version` drives migrations. Version 2 is the current schema; a database from an
+older version is dropped and rebuilt on boot (the fake demo premises of v1 are removed this way).
+
+---
+
+## 12. Brand menu templates
+
+Creating a premises with *pre-load the brand menu template* ticked copies that brand's starter
+menu into the new store so the till is usable immediately. Templates exist for all five brands:
+
+| Brand | Starter menu |
+| ----- | ------------ |
+| Chicken Inn | Chicken pieces, burgers, wraps, chips, coleslaw, sadza, drinks |
+| Chicken Slice | Slice meals, wings, burgers, chips, drinks |
+| Pizza Inn | Medium and large pizzas, garlic bread, wings, drinks |
+| Creamy Inn | Ice cream, sundaes, milkshakes, cones |
+| Baker's Inn | Breads, rolls, pies, doughnuts, coffee |
+
+Every item can then be edited, hidden or deleted per store from **Menu**.
+
+---
+
+## 13. Verification
+
+The build has been exercised end to end:
+
+- Admin sign-in, premises creation with brand templates, staff creation for every role.
+- A full sale: shift open → 3 × 2 Piece Chicken & Chips → cash payment → receipt →
+  public `/invoice/<token>` page rendering the 80 mm receipt.
+- Kitchen login through the Kitchen tab → new → preparing → ready → served.
+- All five themes applied and persisted.
+- Manager sign-in showing **one** premises, one store on the dashboard, no create/edit controls.
+- Direct API probes confirming that a manager asking for another store's menu, staff or orders
+  receives **their own** data, that premises creation is refused, and that an operator cannot
+  reach the back office or the kitchen board.
+- A fresh clone installed and booted on a clean machine to confirm the Render path.
+
+---
+
+## 14. Credits
+
+Designed and built by **NK-Mods x Ntandomods**.
+
+The credit appears on the login screen, in the back-office sidebar, on every printed invoice,
+and in the `/api/health` payload.

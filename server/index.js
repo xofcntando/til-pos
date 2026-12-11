@@ -2,7 +2,7 @@
 
 const path = require('path');
 const express = require('express');
-const { db, DB_PATH } = require('./db');
+const { db, DB_PATH, MENU_TEMPLATES, BRANDS } = require('./db');
 const {
   nowISO, bizDate, bizHour, makeSalt, hashSecret, verifySecret,
   uid, parseCookies, money, TZ
@@ -16,6 +16,53 @@ const SESSION_HOURS = 12;
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '256kb' }));
+
+/* ------------------------------------------------------------------ */
+/* Security headers                                                    */
+/* ------------------------------------------------------------------ */
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+    "font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'"
+  );
+  next();
+});
+
+/* ------------------------------------------------------------------ */
+/* Login rate limiting (per IP + username)                             */
+/* ------------------------------------------------------------------ */
+
+const WINDOW_MS = 10 * 60 * 1000;
+const MAX_FAILS = 8;
+const fails = new Map();
+
+function failKey(req, username) {
+  return `${req.ip || 'x'}|${String(username || '').toLowerCase()}`;
+}
+function isLocked(req, username) {
+  const rec = fails.get(failKey(req, username));
+  if (!rec) return false;
+  if (Date.now() - rec.first > WINDOW_MS) { fails.delete(failKey(req, username)); return false; }
+  return rec.count >= MAX_FAILS;
+}
+function noteFail(req, username) {
+  const k = failKey(req, username);
+  const rec = fails.get(k) || { count: 0, first: Date.now() };
+  rec.count += 1;
+  fails.set(k, rec);
+}
+function clearFails(req, username) { fails.delete(failKey(req, username)); }
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of fails) if (now - v.first > WINDOW_MS) fails.delete(k);
+}, 60 * 1000).unref();
 
 /* ------------------------------------------------------------------ */
 /* Session helpers                                                     */
@@ -33,18 +80,16 @@ function setSessionCookie(res, token, expires) {
   res.setHeader('Set-Cookie',
     `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Expires=${new Date(expires).toUTCString()}`);
 }
-
 function clearSessionCookie(res) {
   res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
 }
 
 function currentUser(req) {
-  const cookies = parseCookies(req.headers.cookie || '');
-  const token = cookies[COOKIE];
+  const token = parseCookies(req.headers.cookie || '')[COOKIE];
   if (!token) return null;
   const row = db.prepare(`
     SELECT s.token, s.expires_at, u.id, u.username, u.full_name, u.role,
-           u.premises_id, u.active
+           u.premises_id, u.active, u.theme
     FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token = ?`).get(token);
   if (!row) return null;
@@ -63,92 +108,129 @@ function requireAuth(req, res, next) {
   next();
 }
 
-function requireBackOffice(req, res, next) {
-  const user = currentUser(req);
-  if (!user) return res.status(401).json({ error: 'Not signed in' });
-  if (user.role !== 'admin' && user.role !== 'manager') {
-    return res.status(403).json({ error: 'Back-office access denied' });
-  }
-  req.user = user;
-  next();
+function requireRole(...roles) {
+  return (req, res, next) => {
+    const user = currentUser(req);
+    if (!user) return res.status(401).json({ error: 'Not signed in' });
+    if (!roles.includes(user.role)) return res.status(403).json({ error: 'Access denied' });
+    req.user = user;
+    next();
+  };
 }
 
-function audit(user, action, detail, amount) {
+const requireBackOffice = requireRole('admin', 'manager');
+const requireAdmin = requireRole('admin');
+
+/* ------------------------- premises isolation ----------------------- */
+
+/** null = unrestricted (admin), otherwise the user's own premises id. */
+function scopeOf(user) {
+  return user.role === 'admin' ? null : user.premises_id;
+}
+
+function ownsPremises(user, premisesId) {
+  if (user.role === 'admin') return true;
+  return Number(user.premises_id) === Number(premisesId);
+}
+
+function audit(user, action, detail, amount, premisesId) {
   db.prepare(`INSERT INTO audit_log (at, user_id, username, premises_id, action, detail, amount)
               VALUES (?,?,?,?,?,?,?)`)
     .run(nowISO(), user ? user.id : null, user ? user.username : null,
-         user ? user.premises_id : null, action, detail || null,
-         amount === undefined ? null : amount);
+         premisesId !== undefined ? premisesId : (user ? user.premises_id : null),
+         action, detail || null, amount === undefined ? null : amount);
 }
 
-function fail(res, code, msg) {
-  return res.status(code).json({ error: msg });
-}
+function fail(res, code, msg) { return res.status(code).json({ error: msg }); }
 
-/* ------------------------------------------------------------------ */
-/* Public: login bootstrap                                             */
-/* ------------------------------------------------------------------ */
+const ROLES = ['admin', 'manager', 'operator', 'kitchen'];
+
+/* ================================================================== */
+/* Public                                                              */
+/* ================================================================== */
 
 app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
     app: 'TIL — Till Operator System',
+    version: 2,
     by: 'NK-Mods x Ntandomods',
     timezone: TZ,
-    businessDate: bizDate(),
-    clock: new Date().toISOString()
+    businessDate: bizDate()
   });
 });
 
+// Public: only what the login screen needs. No addresses, phones or sales.
 app.get('/api/premises', (req, res) => {
   const rows = db.prepare(
-    'SELECT id, code, name, brand, city FROM premises WHERE active = 1 ORDER BY brand, name'
+    'SELECT id, code, name, brand, city FROM premises WHERE active = 1 ORDER BY name'
   ).all();
   res.json(rows);
 });
 
-app.get('/api/operators', (req, res) => {
+// Public: names for the PIN picker, scoped to one premises + one role.
+app.get('/api/staff', (req, res) => {
   const pid = Number(req.query.premises_id);
+  const role = String(req.query.role || 'operator');
   if (!pid) return fail(res, 400, 'premises_id required');
+  if (!['operator', 'kitchen'].includes(role)) return fail(res, 400, 'invalid role');
+
+  const premises = db.prepare('SELECT id FROM premises WHERE id = ? AND active = 1').get(pid);
+  if (!premises) return fail(res, 404, 'Premises not found');
+
   const rows = db.prepare(
     `SELECT id, username, full_name FROM users
-     WHERE premises_id = ? AND active = 1 AND role = 'operator'
-     ORDER BY full_name`
-  ).all(pid);
+     WHERE premises_id = ? AND role = ? AND active = 1 ORDER BY full_name`
+  ).all(pid, role);
   res.json(rows);
 });
 
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 /* Auth                                                                */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 
 app.post('/api/login', (req, res) => {
   const { mode, username, secret, premises_id } = req.body || {};
   if (!secret) return fail(res, 400, 'PIN or password required');
 
+  const attemptName = mode === 'backoffice' ? username : `${premises_id}:${username}`;
+  if (isLocked(req, attemptName)) {
+    return fail(res, 429, 'Too many failed attempts. Try again in a few minutes.');
+  }
+
   let user;
+
   if (mode === 'backoffice') {
-    user = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(String(username || '').trim());
-    if (!user) return fail(res, 401, 'Invalid credentials');
+    user = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1')
+      .get(String(username || '').trim());
+    if (!user) { noteFail(req, attemptName); return fail(res, 401, 'Invalid credentials'); }
     if (user.role !== 'admin' && user.role !== 'manager') {
       return fail(res, 403, 'This account has no back-office access');
     }
   } else {
-    if (!username) return fail(res, 400, 'Select an operator');
-    user = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(String(username).trim());
-    if (!user) return fail(res, 401, 'Unknown operator');
-    if (user.role !== 'operator') return fail(res, 403, 'Use the back-office login for this account');
-    if (premises_id && Number(user.premises_id) !== Number(premises_id)) {
-      return fail(res, 403, 'Operator is not assigned to this premises');
+    const role = mode === 'kitchen' ? 'kitchen' : 'operator';
+    if (!username) return fail(res, 400, 'Select a staff member');
+    user = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1')
+      .get(String(username).trim());
+    if (!user) { noteFail(req, attemptName); return fail(res, 401, 'Unknown staff member'); }
+    if (user.role !== role) {
+      return fail(res, 403, `Use the correct sign-in for this account`);
+    }
+    // Hard isolation: the PIN only works at the premises the user belongs to.
+    if (Number(user.premises_id) !== Number(premises_id)) {
+      noteFail(req, attemptName);
+      audit(user, 'LOGIN_WRONG_PREMISES', `attempted ${premises_id}, belongs to ${user.premises_id}`);
+      return fail(res, 403, 'This staff member does not work at this premises');
     }
   }
 
   if (!verifySecret(secret, user.salt, user.secret_hash)) {
-    audit({ id: user.id, username: user.username, premises_id: user.premises_id },
-      'LOGIN_FAILED', `${mode || 'operator'} login rejected`);
+    noteFail(req, attemptName);
+    audit(user, 'LOGIN_FAILED', `${mode || 'operator'} sign-in rejected`);
     return fail(res, 401, 'Incorrect PIN or password');
   }
 
+  clearFails(req, attemptName);
   const { token, expires } = createSession(user.id);
   setSessionCookie(res, token, expires);
   audit(user, mode === 'backoffice' ? 'BACKOFFICE_LOGIN' : 'OPERATOR_LOGIN', `${user.role} signed in`);
@@ -156,14 +238,13 @@ app.post('/api/login', (req, res) => {
   res.json({
     user: {
       id: user.id, username: user.username, full_name: user.full_name,
-      role: user.role, premises_id: user.premises_id
+      role: user.role, premises_id: user.premises_id, theme: user.theme
     }
   });
 });
 
 app.post('/api/logout', (req, res) => {
-  const cookies = parseCookies(req.headers.cookie || '');
-  const token = cookies[COOKIE];
+  const token = parseCookies(req.headers.cookie || '')[COOKIE];
   const user = currentUser(req);
   if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
   if (user) audit(user, 'LOGOUT', 'signed out');
@@ -174,37 +255,61 @@ app.post('/api/logout', (req, res) => {
 app.get('/api/me', (req, res) => {
   const user = currentUser(req);
   if (!user) return res.json({ user: null });
+
   let premises = null;
   if (user.premises_id) {
-    premises = db.prepare('SELECT id, code, name, brand, city FROM premises WHERE id = ?').get(user.premises_id);
+    premises = db.prepare('SELECT id, code, name, brand, city, address, phone FROM premises WHERE id = ?')
+      .get(user.premises_id);
   }
   const shift = db.prepare(
     `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
   ).get(user.id);
+
   res.json({
     user: {
       id: user.id, username: user.username, full_name: user.full_name,
-      role: user.role, premises_id: user.premises_id
+      role: user.role, premises_id: user.premises_id, theme: user.theme
     },
     premises,
     shift: shift || null
   });
 });
 
-/* ------------------------------------------------------------------ */
-/* Operator: menu, shifts, orders                                      */
-/* ------------------------------------------------------------------ */
+app.patch('/api/me/theme', requireAuth, (req, res) => {
+  const theme = String((req.body || {}).theme || '');
+  const allowed = ['midnight', 'daylight', 'slate', 'ember', 'mint'];
+  if (!allowed.includes(theme)) return fail(res, 400, 'Unknown theme');
+  db.prepare('UPDATE users SET theme = ? WHERE id = ?').run(theme, req.user.id);
+  res.json({ ok: true, theme });
+});
 
-app.get('/api/menu', requireAuth, (req, res) => {
-  const pid = req.user.premises_id;
-  if (!pid) return fail(res, 400, 'No premises assigned');
+app.post('/api/me/secret', requireAuth, (req, res) => {
+  const { current_secret, new_secret } = req.body || {};
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!verifySecret(current_secret, user.salt, user.secret_hash)) {
+    return fail(res, 401, 'Current PIN or password is incorrect');
+  }
+  const next = String(new_secret || '');
+  if (next.length < 4) return fail(res, 400, 'New secret must be at least 4 characters');
+  const salt = makeSalt();
+  db.prepare('UPDATE users SET secret_hash = ?, salt = ? WHERE id = ?')
+    .run(hashSecret(next, salt), salt, user.id);
+  audit(user, 'SECRET_CHANGED', 'own secret changed');
+  res.json({ ok: true });
+});
+
+/* ================================================================== */
+/* Operator till                                                       */
+/* ================================================================== */
+
+app.get('/api/menu', requireRole('operator'), (req, res) => {
   const rows = db.prepare(
     'SELECT id, category, name, price FROM menu_items WHERE premises_id = ? AND active = 1 ORDER BY sort, id'
-  ).all(pid);
+  ).all(req.user.premises_id);
   res.json(rows);
 });
 
-app.get('/api/shift/current', requireAuth, (req, res) => {
+app.get('/api/shift/current', requireRole('operator'), (req, res) => {
   const shift = db.prepare(
     `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
   ).get(req.user.id);
@@ -217,8 +322,7 @@ app.get('/api/shift/current', requireAuth, (req, res) => {
   res.json({ shift, totals: agg });
 });
 
-app.post('/api/shift/open', requireAuth, (req, res) => {
-  if (req.user.role !== 'operator') return fail(res, 403, 'Only operators open tills');
+app.post('/api/shift/open', requireRole('operator'), (req, res) => {
   const existing = db.prepare(
     `SELECT id FROM shifts WHERE operator_id = ? AND status = 'open'`
   ).get(req.user.id);
@@ -231,11 +335,10 @@ app.post('/api/shift/open', requireAuth, (req, res) => {
   ).run(req.user.premises_id, req.user.id, nowISO(), bizDate(), float);
 
   audit(req.user, 'SHIFT_OPEN', `float ${float.toFixed(2)}`, float);
-  const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(info.lastInsertRowid);
-  res.json({ shift });
+  res.json({ shift: db.prepare('SELECT * FROM shifts WHERE id = ?').get(info.lastInsertRowid) });
 });
 
-app.post('/api/shift/close', requireAuth, (req, res) => {
+app.post('/api/shift/close', requireRole('operator'), (req, res) => {
   const shift = db.prepare(
     `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
   ).get(req.user.id);
@@ -271,8 +374,7 @@ function nextRef(premisesCode) {
   return `${premisesCode}-${d}-${String(n).padStart(4, '0')}`;
 }
 
-app.post('/api/orders', requireAuth, (req, res) => {
-  if (req.user.role !== 'operator') return fail(res, 403, 'Only operators ring sales');
+app.post('/api/orders', requireRole('operator'), (req, res) => {
   const body = req.body || {};
   const items = Array.isArray(body.items) ? body.items : [];
   if (!items.length) return fail(res, 400, 'Cart is empty');
@@ -283,6 +385,9 @@ app.post('/api/orders', requireAuth, (req, res) => {
   if (!shift) return fail(res, 409, 'Open a shift before ringing sales');
 
   const premises = db.prepare('SELECT * FROM premises WHERE id = ?').get(req.user.premises_id);
+  if (!premises || !premises.active) return fail(res, 403, 'This premises is disabled');
+
+  // Menu lookups are hard-scoped to the operator's own premises.
   const getItem = db.prepare(
     'SELECT * FROM menu_items WHERE id = ? AND premises_id = ? AND active = 1'
   );
@@ -291,7 +396,7 @@ app.post('/api/orders', requireAuth, (req, res) => {
   let subtotal = 0;
   for (const it of items) {
     const menu = getItem.get(Number(it.id), req.user.premises_id);
-    if (!menu) return fail(res, 400, `Item ${it.id} is not on this menu`);
+    if (!menu) return fail(res, 400, `Item ${it.id} is not on this premises' menu`);
     const qty = Math.max(1, Math.min(99, parseInt(it.qty, 10) || 1));
     const lineTotal = money(menu.price * qty);
     subtotal = money(subtotal + lineTotal);
@@ -313,12 +418,15 @@ app.post('/api/orders', requireAuth, (req, res) => {
   }
 
   const ref = nextRef(premises.code);
+  const invoiceToken = uid(16);
+
   const tx = db.transaction(() => {
     const info = db.prepare(
-      `INSERT INTO orders (ref, premises_id, shift_id, operator_id, created_at, biz_date,
-        biz_hour, subtotal, discount, total, payment_method, tendered, change_due, status, note)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'paid',?)`
-    ).run(ref, req.user.premises_id, shift.id, req.user.id, nowISO(), bizDate(),
+      `INSERT INTO orders (ref, invoice_token, premises_id, shift_id, operator_id, created_at,
+        biz_date, biz_hour, subtotal, discount, total, payment_method, tendered, change_due,
+        status, kitchen_status, note)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'paid','new',?)`
+    ).run(ref, invoiceToken, req.user.premises_id, shift.id, req.user.id, nowISO(), bizDate(),
       bizHour(), subtotal, discount, total, method, tendered, change,
       String(body.note || '').slice(0, 300) || null);
 
@@ -337,74 +445,148 @@ app.post('/api/orders', requireAuth, (req, res) => {
 
   const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
   const orderItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
-  res.json({ order, items: orderItems });
+  res.json({ order, items: orderItems, invoice_url: `/invoice/${invoiceToken}` });
 });
 
-app.get('/api/orders/mine', requireAuth, (req, res) => {
+app.get('/api/orders/mine', requireRole('operator'), (req, res) => {
   const rows = db.prepare(
     `SELECT * FROM orders WHERE operator_id = ? AND biz_date = ? ORDER BY id DESC LIMIT 100`
   ).all(req.user.id, bizDate());
   res.json(rows);
 });
 
-/* ------------------------------------------------------------------ */
-/* Back office                                                         */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/* Kitchen display                                                     */
+/* ================================================================== */
 
-app.get('/api/backoffice/overview', requireBackOffice, (req, res) => {
-  const date = String(req.query.date || bizDate());
-  const scope = req.user.role === 'manager' || req.user.role === 'admin' ? null : req.user.premises_id;
+const KITCHEN_FLOW = ['new', 'preparing', 'ready', 'served'];
 
-  const totals = db.prepare(
-    `SELECT COUNT(*) AS orders, COALESCE(SUM(total),0) AS sales,
-            COALESCE(AVG(total),0) AS avg_ticket,
-            COALESCE(SUM(discount),0) AS discounts
-     FROM orders WHERE biz_date = ? AND status = 'paid'`
-  ).get(date);
+app.get('/api/kitchen/orders', requireRole('kitchen', 'manager', 'admin'), (req, res) => {
+  const pid = scopeOf(req.user) || Number(req.query.premises_id);
+  if (!pid) return fail(res, 400, 'premises_id required');
 
-  const byMethod = db.prepare(
-    `SELECT payment_method, COUNT(*) AS orders, COALESCE(SUM(total),0) AS sales
-     FROM orders WHERE biz_date = ? AND status = 'paid'
-     GROUP BY payment_method ORDER BY sales DESC`
-  ).all(date);
-
-  const byHour = db.prepare(
-    `SELECT biz_hour AS hour, COUNT(*) AS orders, COALESCE(SUM(total),0) AS sales
-     FROM orders WHERE biz_date = ? AND status = 'paid' GROUP BY biz_hour ORDER BY biz_hour`
-  ).all(date);
-
-  const premises = db.prepare(
-    `SELECT p.id, p.code, p.name, p.brand, p.city, p.active,
-            COALESCE(o.orders,0) AS orders, COALESCE(o.sales,0) AS sales,
-            COALESCE(s.open_shifts,0) AS open_shifts
-     FROM premises p
-     LEFT JOIN (
-       SELECT premises_id, COUNT(*) AS orders, SUM(total) AS sales
-       FROM orders WHERE biz_date = ? AND status = 'paid' GROUP BY premises_id
-     ) o ON o.premises_id = p.id
-     LEFT JOIN (
-       SELECT premises_id, COUNT(*) AS open_shifts
-       FROM shifts WHERE status = 'open' GROUP BY premises_id
-     ) s ON s.premises_id = p.id
-     ORDER BY sales DESC, p.name`
-  ).all(date);
-
-  const topItems = db.prepare(
-    `SELECT oi.name, SUM(oi.qty) AS qty, SUM(oi.line_total) AS sales
-     FROM order_items oi JOIN orders o ON o.id = oi.order_id
-     WHERE o.biz_date = ? AND o.status = 'paid'
-     GROUP BY oi.name ORDER BY qty DESC LIMIT 10`
-  ).all(date);
-
-  const recent = db.prepare(
-    `SELECT o.id, o.ref, o.created_at, o.total, o.payment_method, o.status,
+  const rows = db.prepare(
+    `SELECT o.id, o.ref, o.created_at, o.total, o.kitchen_status, o.note,
             p.name AS premises, u.full_name AS operator
      FROM orders o
      JOIN premises p ON p.id = o.premises_id
      JOIN users u ON u.id = o.operator_id
-     WHERE o.biz_date = ? ORDER BY o.id DESC LIMIT 25`
-  ).all(date);
+     WHERE o.premises_id = ? AND o.biz_date = ? AND o.status = 'paid'
+       AND o.kitchen_status != 'served'
+     ORDER BY o.id ASC LIMIT 100`
+  ).all(pid, bizDate());
 
+  const itemStmt = db.prepare('SELECT name, qty FROM order_items WHERE order_id = ?');
+  res.json(rows.map((r) => ({ ...r, items: itemStmt.all(r.id) })));
+});
+
+app.patch('/api/kitchen/orders/:id', requireRole('kitchen', 'manager', 'admin'), (req, res) => {
+  const id = Number(req.params.id);
+  const status = String((req.body || {}).status || '');
+  if (!KITCHEN_FLOW.includes(status)) return fail(res, 400, 'Invalid kitchen status');
+
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  if (!order) return fail(res, 404, 'Order not found');
+  if (!ownsPremises(req.user, order.premises_id)) {
+    return fail(res, 403, 'This order belongs to another premises');
+  }
+
+  db.prepare('UPDATE orders SET kitchen_status = ? WHERE id = ?').run(status, id);
+  audit(req.user, 'KITCHEN_STATUS', `${order.ref} -> ${status}`, undefined, order.premises_id);
+  res.json({ ok: true, status });
+});
+
+/* ================================================================== */
+/* Back office (manager scoped to own premises, admin global)          */
+/* ================================================================== */
+
+function premisesFilter(user, params) {
+  const scope = scopeOf(user);
+  if (scope === null) return '';
+  params.push(scope);
+  return ' AND o.premises_id = ?';
+}
+
+app.get('/api/backoffice/overview', requireBackOffice, (req, res) => {
+  const date = String(req.query.date || bizDate());
+  const scope = scopeOf(req.user);
+
+  const p1 = [date];
+  const f1 = premisesFilter(req.user, p1);
+  const totals = db.prepare(
+    `SELECT COUNT(*) AS orders, COALESCE(SUM(o.total),0) AS sales,
+            COALESCE(AVG(o.total),0) AS avg_ticket,
+            COALESCE(SUM(o.discount),0) AS discounts
+     FROM orders o WHERE o.biz_date = ? AND o.status = 'paid'${f1}`
+  ).get(...p1);
+
+  const p2 = [date];
+  const f2 = premisesFilter(req.user, p2);
+  const byMethod = db.prepare(
+    `SELECT o.payment_method, COUNT(*) AS orders, COALESCE(SUM(o.total),0) AS sales
+     FROM orders o WHERE o.biz_date = ? AND o.status = 'paid'${f2}
+     GROUP BY o.payment_method ORDER BY sales DESC`
+  ).all(...p2);
+
+  const p3 = [date];
+  const f3 = premisesFilter(req.user, p3);
+  const byHour = db.prepare(
+    `SELECT o.biz_hour AS hour, COUNT(*) AS orders, COALESCE(SUM(o.total),0) AS sales
+     FROM orders o WHERE o.biz_date = ? AND o.status = 'paid'${f3}
+     GROUP BY o.biz_hour ORDER BY o.biz_hour`
+  ).all(...p3);
+
+  // Premises list — a manager only ever sees their own store.
+  const premises = scope === null
+    ? db.prepare(
+        `SELECT p.id, p.code, p.name, p.brand, p.city, p.active,
+                COALESCE(o.orders,0) AS orders, COALESCE(o.sales,0) AS sales,
+                COALESCE(s.open_shifts,0) AS open_shifts
+         FROM premises p
+         LEFT JOIN (SELECT premises_id, COUNT(*) AS orders, SUM(total) AS sales
+                    FROM orders WHERE biz_date = ? AND status = 'paid' GROUP BY premises_id) o
+                ON o.premises_id = p.id
+         LEFT JOIN (SELECT premises_id, COUNT(*) AS open_shifts
+                    FROM shifts WHERE status = 'open' GROUP BY premises_id) s
+                ON s.premises_id = p.id
+         ORDER BY sales DESC, p.name`).all(date)
+    : db.prepare(
+        `SELECT p.id, p.code, p.name, p.brand, p.city, p.active,
+                COALESCE(o.orders,0) AS orders, COALESCE(o.sales,0) AS sales,
+                COALESCE(s.open_shifts,0) AS open_shifts
+         FROM premises p
+         LEFT JOIN (SELECT premises_id, COUNT(*) AS orders, SUM(total) AS sales
+                    FROM orders WHERE biz_date = ? AND status = 'paid' GROUP BY premises_id) o
+                ON o.premises_id = p.id
+         LEFT JOIN (SELECT premises_id, COUNT(*) AS open_shifts
+                    FROM shifts WHERE status = 'open' GROUP BY premises_id) s
+                ON s.premises_id = p.id
+         WHERE p.id = ?
+         ORDER BY p.name`).all(date, scope);
+
+  const p4 = [date];
+  const f4 = premisesFilter(req.user, p4);
+  const topItems = db.prepare(
+    `SELECT oi.name, SUM(oi.qty) AS qty, SUM(oi.line_total) AS sales
+     FROM order_items oi JOIN orders o ON o.id = oi.order_id
+     WHERE o.biz_date = ? AND o.status = 'paid'${f4}
+     GROUP BY oi.name ORDER BY qty DESC LIMIT 10`
+  ).all(...p4);
+
+  const p5 = [date];
+  const f5 = premisesFilter(req.user, p5);
+  const recent = db.prepare(
+    `SELECT o.id, o.ref, o.invoice_token, o.created_at, o.total, o.payment_method,
+            o.status, o.kitchen_status, p.name AS premises, u.full_name AS operator
+     FROM orders o
+     JOIN premises p ON p.id = o.premises_id
+     JOIN users u ON u.id = o.operator_id
+     WHERE o.biz_date = ?${f5} ORDER BY o.id DESC LIMIT 25`
+  ).all(...p5);
+
+  const p6 = [date];
+  const f6 = scope === null ? '' : ' AND s.premises_id = ?';
+  if (scope !== null) p6.push(scope);
   const shifts = db.prepare(
     `SELECT s.id, s.opened_at, s.closed_at, s.status, s.opening_float,
             s.counted_cash, s.expected_cash, s.variance,
@@ -412,11 +594,11 @@ app.get('/api/backoffice/overview', requireBackOffice, (req, res) => {
      FROM shifts s
      JOIN premises p ON p.id = s.premises_id
      JOIN users u ON u.id = s.operator_id
-     WHERE s.biz_date = ? ORDER BY s.id DESC`
-  ).all(date);
+     WHERE s.biz_date = ?${f6} ORDER BY s.id DESC`
+  ).all(...p6);
 
   res.json({
-    date, timezone: TZ, scope,
+    date, timezone: TZ, scoped: scope !== null,
     totals: {
       orders: totals.orders,
       sales: money(totals.sales),
@@ -429,26 +611,33 @@ app.get('/api/backoffice/overview', requireBackOffice, (req, res) => {
 
 app.get('/api/backoffice/series', requireBackOffice, (req, res) => {
   const days = Math.max(3, Math.min(60, parseInt(req.query.days, 10) || 14));
+  const scope = scopeOf(req.user);
+  const params = [];
+  let where = "WHERE o.status = 'paid'";
+  if (scope !== null) { where += ' AND o.premises_id = ?'; params.push(scope); }
+  params.push(days);
   const rows = db.prepare(
-    `SELECT biz_date, COUNT(*) AS orders, COALESCE(SUM(total),0) AS sales
-     FROM orders WHERE status = 'paid'
-     GROUP BY biz_date ORDER BY biz_date DESC LIMIT ?`
-  ).all(days);
+    `SELECT o.biz_date, COUNT(*) AS orders, COALESCE(SUM(o.total),0) AS sales
+     FROM orders o ${where} GROUP BY o.biz_date ORDER BY o.biz_date DESC LIMIT ?`
+  ).all(...params);
   res.json(rows.reverse());
 });
 
 app.get('/api/backoffice/orders', requireBackOffice, (req, res) => {
   const date = String(req.query.date || bizDate());
-  const pid = req.query.premises_id ? Number(req.query.premises_id) : null;
   const params = [date];
-  let sql = `SELECT o.id, o.ref, o.created_at, o.subtotal, o.discount, o.total,
-                    o.payment_method, o.status, p.name AS premises, p.code AS premises_code,
-                    u.full_name AS operator
+  let sql = `SELECT o.id, o.ref, o.invoice_token, o.created_at, o.subtotal, o.discount, o.total,
+                    o.payment_method, o.status, o.kitchen_status,
+                    p.name AS premises, p.code AS premises_code, u.full_name AS operator
              FROM orders o
              JOIN premises p ON p.id = o.premises_id
              JOIN users u ON u.id = o.operator_id
              WHERE o.biz_date = ?`;
-  if (pid) { sql += ' AND o.premises_id = ?'; params.push(pid); }
+
+  const scope = scopeOf(req.user);
+  if (scope !== null) { sql += ' AND o.premises_id = ?'; params.push(scope); }
+  else if (req.query.premises_id) { sql += ' AND o.premises_id = ?'; params.push(Number(req.query.premises_id)); }
+
   sql += ' ORDER BY o.id DESC LIMIT 300';
   res.json(db.prepare(sql).all(...params));
 });
@@ -457,53 +646,57 @@ app.post('/api/backoffice/orders/:id/void', requireBackOffice, (req, res) => {
   const id = Number(req.params.id);
   const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
   if (!order) return fail(res, 404, 'Order not found');
+  if (!ownsPremises(req.user, order.premises_id)) {
+    return fail(res, 403, 'This order belongs to another premises');
+  }
   if (order.status === 'void') return fail(res, 409, 'Order already void');
   db.prepare('UPDATE orders SET status = ? WHERE id = ?').run('void', id);
-  audit(req.user, 'VOID', `${order.ref} voided`, order.total);
+  audit(req.user, 'VOID', `${order.ref} voided`, order.total, order.premises_id);
   res.json({ ok: true });
 });
 
 app.get('/api/backoffice/audit', requireBackOffice, (req, res) => {
+  const scope = scopeOf(req.user);
+  const params = [];
+  let where = '';
+  if (scope !== null) { where = 'WHERE a.premises_id = ?'; params.push(scope); }
   const rows = db.prepare(
     `SELECT a.*, p.name AS premises FROM audit_log a
      LEFT JOIN premises p ON p.id = a.premises_id
-     ORDER BY a.id DESC LIMIT 200`
-  ).all();
+     ${where} ORDER BY a.id DESC LIMIT 200`
+  ).all(...params);
   res.json(rows);
 });
 
 app.get('/api/backoffice/staff', requireBackOffice, (req, res) => {
+  const scope = scopeOf(req.user);
+  const params = [];
+  let where = '';
+  if (scope !== null) { where = 'WHERE u.premises_id = ?'; params.push(scope); }
   const rows = db.prepare(
     `SELECT u.id, u.username, u.full_name, u.role, u.active, u.created_at,
             p.name AS premises, p.code AS premises_code
      FROM users u LEFT JOIN premises p ON p.id = u.premises_id
-     ORDER BY u.role, u.full_name`
-  ).all();
+     ${where} ORDER BY u.role, u.full_name`
+  ).all(...params);
   res.json(rows);
-});
-
-app.post('/api/backoffice/premises/:id/toggle', requireBackOffice, (req, res) => {
-  if (req.user.role !== 'admin') return fail(res, 403, 'Admin only');
-  const id = Number(req.params.id);
-  const p = db.prepare('SELECT * FROM premises WHERE id = ?').get(id);
-  if (!p) return fail(res, 404, 'Premises not found');
-  db.prepare('UPDATE premises SET active = ? WHERE id = ?').run(p.active ? 0 : 1, id);
-  audit(req.user, 'PREMISES_TOGGLE', `${p.name} -> ${p.active ? 'inactive' : 'active'}`);
-  res.json({ ok: true, active: !p.active });
 });
 
 app.get('/api/backoffice/export.csv', requireBackOffice, (req, res) => {
   const date = String(req.query.date || bizDate());
-  const rows = db.prepare(
-    `SELECT o.ref, o.created_at, p.code AS premises_code, p.name AS premises,
-            u.full_name AS operator, o.subtotal, o.discount, o.total,
-            o.payment_method, o.status
-     FROM orders o
-     JOIN premises p ON p.id = o.premises_id
-     JOIN users u ON u.id = o.operator_id
-     WHERE o.biz_date = ? ORDER BY o.id`
-  ).all(date);
+  const params = [date];
+  const scope = scopeOf(req.user);
+  let sql = `SELECT o.ref, o.created_at, p.code AS premises_code, p.name AS premises,
+                    u.full_name AS operator, o.subtotal, o.discount, o.total,
+                    o.payment_method, o.status
+             FROM orders o
+             JOIN premises p ON p.id = o.premises_id
+             JOIN users u ON u.id = o.operator_id
+             WHERE o.biz_date = ?`;
+  if (scope !== null) { sql += ' AND o.premises_id = ?'; params.push(scope); }
+  sql += ' ORDER BY o.id';
 
+  const rows = db.prepare(sql).all(...params);
   const esc = (v) => {
     const s = v === null || v === undefined ? '' : String(v);
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -519,14 +712,381 @@ app.get('/api/backoffice/export.csv', requireBackOffice, (req, res) => {
   res.send(csv);
 });
 
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/* Management: premises, users, menu                                   */
+/* ================================================================== */
+
+app.get('/api/manage/brands', requireBackOffice, (req, res) => {
+  res.json(BRANDS);
+});
+
+/* ------------------------------ premises --------------------------- */
+
+app.get('/api/manage/premises', requireBackOffice, (req, res) => {
+  const scope = scopeOf(req.user);
+  const rows = scope === null
+    ? db.prepare('SELECT * FROM premises ORDER BY name').all()
+    : db.prepare('SELECT * FROM premises WHERE id = ?').all(scope);
+  res.json(rows);
+});
+
+app.post('/api/manage/premises', requireAdmin, (req, res) => {
+  const b = req.body || {};
+  const code = String(b.code || '').trim().toUpperCase();
+  const name = String(b.name || '').trim();
+  const brand = String(b.brand || '').trim();
+  if (!code || !/^[A-Z0-9-]{2,12}$/.test(code)) {
+    return fail(res, 400, 'Code must be 2–12 characters: letters, numbers or dashes');
+  }
+  if (!name) return fail(res, 400, 'Premises name is required');
+  if (!BRANDS.includes(brand)) return fail(res, 400, 'Choose a valid brand');
+
+  const dupe = db.prepare('SELECT id FROM premises WHERE code = ?').get(code);
+  if (dupe) return fail(res, 409, 'That premises code is already in use');
+
+  const tx = db.transaction(() => {
+    const info = db.prepare(
+      `INSERT INTO premises (code, name, brand, city, address, phone, active, created_at)
+       VALUES (?,?,?,?,?,?,1,?)`
+    ).run(code, name, brand, String(b.city || '').trim() || null,
+      String(b.address || '').trim() || null, String(b.phone || '').trim() || null, nowISO());
+
+    const pid = info.lastInsertRowid;
+    if (b.with_template !== false) {
+      const ins = db.prepare(
+        'INSERT INTO menu_items (premises_id, category, name, price, sort) VALUES (?,?,?,?,?)'
+      );
+      (MENU_TEMPLATES[brand] || []).forEach((row, i) => ins.run(pid, row[0], row[1], row[2], i));
+    }
+    return pid;
+  });
+
+  const pid = tx();
+  audit(req.user, 'PREMISES_CREATE', `${code} — ${name} (${brand})`, undefined, pid);
+  res.json({ premises: db.prepare('SELECT * FROM premises WHERE id = ?').get(pid) });
+});
+
+app.patch('/api/manage/premises/:id', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  const p = db.prepare('SELECT * FROM premises WHERE id = ?').get(id);
+  if (!p) return fail(res, 404, 'Premises not found');
+
+  const b = req.body || {};
+  const name = b.name !== undefined ? String(b.name).trim() : p.name;
+  if (!name) return fail(res, 400, 'Name cannot be empty');
+
+  db.prepare(
+    `UPDATE premises SET name = ?, city = ?, address = ?, phone = ?, active = ? WHERE id = ?`
+  ).run(
+    name,
+    b.city !== undefined ? (String(b.city).trim() || null) : p.city,
+    b.address !== undefined ? (String(b.address).trim() || null) : p.address,
+    b.phone !== undefined ? (String(b.phone).trim() || null) : p.phone,
+    b.active !== undefined ? (b.active ? 1 : 0) : p.active,
+    id
+  );
+  audit(req.user, 'PREMISES_UPDATE', `${p.code} updated`, undefined, id);
+  res.json({ premises: db.prepare('SELECT * FROM premises WHERE id = ?').get(id) });
+});
+
+/* -------------------------------- users ---------------------------- */
+
+app.post('/api/manage/users', requireBackOffice, (req, res) => {
+  const b = req.body || {};
+  const username = String(b.username || '').trim();
+  const full_name = String(b.full_name || '').trim();
+  const role = String(b.role || '').trim();
+  const secret = String(b.secret || '');
+  const premises_id = b.premises_id ? Number(b.premises_id) : null;
+
+  if (!/^[a-zA-Z0-9._-]{3,24}$/.test(username)) {
+    return fail(res, 400, 'Username must be 3–24 characters (letters, numbers, . _ -)');
+  }
+  if (!full_name) return fail(res, 400, 'Full name is required');
+  if (!ROLES.includes(role)) return fail(res, 400, 'Invalid role');
+  if (secret.length < 4) return fail(res, 400, 'PIN/password must be at least 4 characters');
+
+  // A manager may only create operators and kitchen staff at their own premises.
+  if (req.user.role === 'manager') {
+    if (!['operator', 'kitchen'].includes(role)) {
+      return fail(res, 403, 'Managers can only create operator and kitchen accounts');
+    }
+    if (Number(premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'Managers can only create staff for their own premises');
+    }
+  }
+  if (role !== 'admin' && !premises_id) {
+    return fail(res, 400, 'Non-admin accounts must be assigned to a premises');
+  }
+  if (premises_id) {
+    const p = db.prepare('SELECT id FROM premises WHERE id = ?').get(premises_id);
+    if (!p) return fail(res, 400, 'Premises not found');
+  }
+
+  const dupe = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+  if (dupe) return fail(res, 409, 'That username is already taken');
+
+  const salt = makeSalt();
+  const info = db.prepare(
+    `INSERT INTO users (username, full_name, role, premises_id, secret_hash, salt, active, theme, created_at)
+     VALUES (?,?,?,?,?,?,1,'midnight',?)`
+  ).run(username, full_name, role, role === 'admin' ? null : premises_id,
+    hashSecret(secret, salt), salt, nowISO());
+
+  audit(req.user, 'USER_CREATE', `${username} (${role})`, undefined, premises_id);
+  res.json({ user: db.prepare('SELECT id, username, full_name, role, premises_id, active FROM users WHERE id = ?')
+    .get(info.lastInsertRowid) });
+});
+
+app.patch('/api/manage/users/:id', requireBackOffice, (req, res) => {
+  const id = Number(req.params.id);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) return fail(res, 404, 'User not found');
+
+  if (req.user.role === 'manager') {
+    if (target.role === 'admin' || target.role === 'manager') {
+      return fail(res, 403, 'Managers cannot modify admin or manager accounts');
+    }
+    if (Number(target.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That user belongs to another premises');
+    }
+  }
+  if (target.id === req.user.id && (req.body || {}).active === false) {
+    return fail(res, 400, 'You cannot disable your own account');
+  }
+
+  const b = req.body || {};
+  const full_name = b.full_name !== undefined ? String(b.full_name).trim() : target.full_name;
+  const active = b.active !== undefined ? (b.active ? 1 : 0) : target.active;
+
+  let role = target.role;
+  let premises_id = target.premises_id;
+  if (b.role !== undefined) {
+    if (!ROLES.includes(b.role)) return fail(res, 400, 'Invalid role');
+    if (req.user.role !== 'admin') return fail(res, 403, 'Only an administrator can change roles');
+    role = b.role;
+  }
+  if (b.premises_id !== undefined) {
+    if (req.user.role !== 'admin') return fail(res, 403, 'Only an administrator can move staff');
+    premises_id = b.premises_id ? Number(b.premises_id) : null;
+  }
+  if (role === 'admin') premises_id = null;
+  if (role !== 'admin' && !premises_id) {
+    return fail(res, 400, 'Non-admin accounts must be assigned to a premises');
+  }
+
+  db.prepare('UPDATE users SET full_name = ?, role = ?, premises_id = ?, active = ? WHERE id = ?')
+    .run(full_name, role, premises_id, active, id);
+
+  if (active === 0) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+
+  audit(req.user, 'USER_UPDATE', `${target.username} -> ${role} active=${active}`, undefined, premises_id);
+  res.json({ ok: true });
+});
+
+app.post('/api/manage/users/:id/secret', requireBackOffice, (req, res) => {
+  const id = Number(req.params.id);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) return fail(res, 404, 'User not found');
+
+  if (req.user.role === 'manager') {
+    if (target.role === 'admin' || target.role === 'manager') {
+      return fail(res, 403, 'Managers cannot reset admin or manager secrets');
+    }
+    if (Number(target.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That user belongs to another premises');
+    }
+  }
+
+  const secret = String((req.body || {}).secret || '');
+  if (secret.length < 4) return fail(res, 400, 'PIN/password must be at least 4 characters');
+
+  const salt = makeSalt();
+  db.prepare('UPDATE users SET secret_hash = ?, salt = ? WHERE id = ?')
+    .run(hashSecret(secret, salt), salt, id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+
+  audit(req.user, 'SECRET_RESET', `secret reset for ${target.username}`, undefined, target.premises_id);
+  res.json({ ok: true });
+});
+
+/* --------------------------------- menu ---------------------------- */
+
+app.get('/api/manage/menu', requireBackOffice, (req, res) => {
+  const scope = scopeOf(req.user);
+  const pid = scope !== null ? scope : Number(req.query.premises_id);
+  if (!pid) return fail(res, 400, 'premises_id required');
+  if (!ownsPremises(req.user, pid)) return fail(res, 403, 'Not your premises');
+  const rows = db.prepare(
+    'SELECT * FROM menu_items WHERE premises_id = ? ORDER BY category, sort, id'
+  ).all(pid);
+  res.json(rows);
+});
+
+app.post('/api/manage/menu', requireBackOffice, (req, res) => {
+  const b = req.body || {};
+  const scope = scopeOf(req.user);
+  const pid = scope !== null ? scope : Number(b.premises_id);
+  if (!pid) return fail(res, 400, 'premises_id required');
+  if (!ownsPremises(req.user, pid)) return fail(res, 403, 'Not your premises');
+
+  const name = String(b.name || '').trim();
+  const category = String(b.category || '').trim() || 'General';
+  const price = money(Number(b.price));
+  if (!name) return fail(res, 400, 'Item name is required');
+  if (!(price >= 0)) return fail(res, 400, 'Price must be a positive number');
+
+  const maxSort = db.prepare('SELECT COALESCE(MAX(sort),0) AS m FROM menu_items WHERE premises_id = ?')
+    .get(pid).m;
+
+  const info = db.prepare(
+    'INSERT INTO menu_items (premises_id, category, name, price, sort) VALUES (?,?,?,?,?)'
+  ).run(pid, category, name, price, maxSort + 1);
+
+  audit(req.user, 'MENU_ADD', `${name} @ ${price.toFixed(2)}`, price, pid);
+  res.json({ item: db.prepare('SELECT * FROM menu_items WHERE id = ?').get(info.lastInsertRowid) });
+});
+
+app.patch('/api/manage/menu/:id', requireBackOffice, (req, res) => {
+  const id = Number(req.params.id);
+  const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(id);
+  if (!item) return fail(res, 404, 'Item not found');
+  if (!ownsPremises(req.user, item.premises_id)) return fail(res, 403, 'Not your premises');
+
+  const b = req.body || {};
+  db.prepare('UPDATE menu_items SET name = ?, category = ?, price = ?, active = ? WHERE id = ?')
+    .run(
+      b.name !== undefined ? String(b.name).trim() || item.name : item.name,
+      b.category !== undefined ? String(b.category).trim() || item.category : item.category,
+      b.price !== undefined ? money(Number(b.price)) : item.price,
+      b.active !== undefined ? (b.active ? 1 : 0) : item.active,
+      id
+    );
+  audit(req.user, 'MENU_UPDATE', `${item.name} updated`, undefined, item.premises_id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/manage/menu/:id', requireBackOffice, (req, res) => {
+  const id = Number(req.params.id);
+  const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(id);
+  if (!item) return fail(res, 404, 'Item not found');
+  if (!ownsPremises(req.user, item.premises_id)) return fail(res, 403, 'Not your premises');
+  db.prepare('DELETE FROM menu_items WHERE id = ?').run(id);
+  audit(req.user, 'MENU_DELETE', `${item.name} removed`, undefined, item.premises_id);
+  res.json({ ok: true });
+});
+
+/* ================================================================== */
+/* Invoice — tokenised printable receipt (for the printer link)        */
+/* ================================================================== */
+
+function loadInvoice(token) {
+  const order = db.prepare('SELECT * FROM orders WHERE invoice_token = ?').get(String(token || ''));
+  if (!order) return null;
+  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+  const premises = db.prepare('SELECT * FROM premises WHERE id = ?').get(order.premises_id);
+  const operator = db.prepare('SELECT full_name FROM users WHERE id = ?').get(order.operator_id);
+  return { order, items, premises, operator };
+}
+
+app.get('/api/invoice/:token', (req, res) => {
+  const data = loadInvoice(req.params.token);
+  if (!data) return fail(res, 404, 'Invoice not found');
+  res.json(data);
+});
+
+app.get('/invoice/:token', (req, res) => {
+  const data = loadInvoice(req.params.token);
+  if (!data) return res.status(404).send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:40px"><h1>404</h1><p>Invoice not found.</p></body>');
+
+  const { order, items, premises, operator } = data;
+  const e = (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const m = (n) => '$' + (Number(n) || 0).toFixed(2);
+  const when = new Date(order.created_at).toLocaleString('en-GB');
+  const auto = req.query.auto === '1';
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Invoice ${e(order.ref)} · ${e(premises.name)}</title>
+<style>
+  @page { size: 80mm auto; margin: 4mm; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:#f3f4f6; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  .receipt { width: 72mm; margin: 0 auto; background:#fff; color:#000; padding: 8mm 5mm; box-shadow: 0 6px 24px rgba(0,0,0,.14); }
+  h1 { font-size: 15px; margin: 0 0 2px; text-align:center; letter-spacing:.06em; }
+  .sub { text-align:center; font-size: 10px; margin-bottom: 10px; }
+  .rule { border-top: 1px dashed #000; margin: 8px 0; }
+  .row { display:flex; justify-content:space-between; font-size: 10.5px; line-height:1.55; }
+  .row.b { font-weight: 700; }
+  .item { margin-bottom: 3px; }
+  .item .n { font-size: 10.5px; }
+  .item .d { display:flex; justify-content:space-between; font-size: 10px; padding-left: 8px; }
+  .total { display:flex; justify-content:space-between; font-size: 13px; font-weight: 700; margin-top: 4px; }
+  .foot { text-align:center; font-size: 9px; margin-top: 12px; line-height:1.6; }
+  .barcode { text-align:center; font-size: 9px; letter-spacing: .18em; margin-top: 8px; }
+  .toolbar { max-width: 72mm; margin: 0 auto 14px; display:flex; gap:8px; }
+  .toolbar button { flex:1; padding: 10px; border:0; border-radius: 8px; background:#111827; color:#fff; font-size: 13px; font-weight:600; cursor:pointer; }
+  .toolbar button.alt { background:#e5e7eb; color:#111827; }
+  @media print {
+    body { background:#fff; padding:0; }
+    .toolbar { display:none; }
+    .receipt { box-shadow:none; width:auto; padding:0; }
+  }
+</style>
+</head><body>
+<div class="toolbar">
+  <button onclick="window.print()">Print</button>
+  <button class="alt" onclick="window.close()">Close</button>
+</div>
+<div class="receipt">
+  <h1>${e(premises.name).toUpperCase()}</h1>
+  <div class="sub">${e(premises.brand)}${premises.city ? ' · ' + e(premises.city) : ''}</div>
+  ${premises.address ? `<div class="sub">${e(premises.address)}</div>` : ''}
+  ${premises.phone ? `<div class="sub">Tel ${e(premises.phone)}</div>` : ''}
+  <div class="rule"></div>
+  <div class="row"><span>Invoice</span><span>${e(order.ref)}</span></div>
+  <div class="row"><span>Date</span><span>${e(when)}</span></div>
+  <div class="row"><span>Served by</span><span>${e(operator ? operator.full_name : '—')}</span></div>
+  <div class="row"><span>Payment</span><span>${e(String(order.payment_method).toUpperCase())}</span></div>
+  ${order.status === 'void' ? '<div class="row b"><span>** VOIDED **</span><span></span></div>' : ''}
+  <div class="rule"></div>
+  ${items.map((i) => `
+    <div class="item">
+      <div class="n">${e(i.name)}</div>
+      <div class="d"><span>${i.qty} × ${m(i.unit_price)}</span><span>${m(i.line_total)}</span></div>
+    </div>`).join('')}
+  <div class="rule"></div>
+  <div class="row"><span>Subtotal</span><span>${m(order.subtotal)}</span></div>
+  ${order.discount > 0 ? `<div class="row"><span>Discount</span><span>-${m(order.discount)}</span></div>` : ''}
+  <div class="total"><span>TOTAL</span><span>${m(order.total)}</span></div>
+  ${order.payment_method === 'cash' ? `
+    <div class="row" style="margin-top:4px"><span>Tendered</span><span>${m(order.tendered)}</span></div>
+    <div class="row"><span>Change</span><span>${m(order.change_due)}</span></div>` : ''}
+  <div class="rule"></div>
+  <div class="foot">
+    Thank you for dining with us.<br>
+    Keep this invoice for any queries.<br><br>
+    TIL · Till Operator System<br>
+    NK-Mods x Ntandomods
+  </div>
+  <div class="barcode">${e(order.ref)}</div>
+</div>
+${auto ? '<script>window.addEventListener("load",function(){setTimeout(function(){window.print();},350);});</script>' : ''}
+</body></html>`);
+});
+
+/* ================================================================== */
 /* Static front end                                                    */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 app.use(express.static(PUBLIC_DIR, { extensions: ['html'] }));
 
-// Concealed back-office entry point (no visible link anywhere in the till UI)
+// Concealed back-office entry point (no visible link in the till UI)
 app.get(['/backoffice', '/backoffice/*'], (req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   TIL — Till Operator System · front-end application
+   TIL — Till Operator System · front-end application (v2)
    Built by NK-Mods x Ntandomods
    ========================================================================== */
 'use strict';
@@ -48,6 +48,73 @@ async function api(path, opts = {}) {
   return data;
 }
 
+/* ------------------------------- themes --------------------------------- */
+
+const THEMES = [
+  { id: 'midnight', name: 'Midnight', swatch: '#ff7a18' },
+  { id: 'daylight', name: 'Daylight', swatch: '#eef2f8' },
+  { id: 'slate',    name: 'Slate',    swatch: '#5b8def' },
+  { id: 'ember',    name: 'Ember',    swatch: '#e0453a' },
+  { id: 'mint',     name: 'Mint',     swatch: '#2fbf8f' }
+];
+
+try {
+  const saved = localStorage.getItem('til-theme');
+  if (saved && THEMES.some((t) => t.id === saved)) {
+    document.documentElement.dataset.theme = saved;
+  }
+} catch (e) { /* private mode */ }
+
+function applyTheme(name) {
+  if (!THEMES.some((t) => t.id === name)) name = 'midnight';
+  document.documentElement.dataset.theme = name;
+  try { localStorage.setItem('til-theme', name); } catch (e) { /* ignore */ }
+  $$('.theme-opt[data-theme]').forEach((b) => b.classList.toggle('active', b.dataset.theme === name));
+}
+
+async function setTheme(name) {
+  applyTheme(name);
+  if (!state.user) return;
+  try {
+    await api('/api/me/theme', { method: 'PATCH', body: { theme: name } });
+    state.user.theme = name;
+    toast(`Theme: ${THEMES.find((t) => t.id === name).name}`, 'ok', 1800);
+  } catch (e) { toast(e.message, 'bad'); }
+}
+
+function themePickerHTML() {
+  return `<div class="theme-wrap">
+    <button class="theme-btn" type="button" data-theme-btn title="Change theme">◐ Theme</button>
+    <div class="theme-menu hidden" data-theme-menu>
+      ${THEMES.map((t) => `<button class="theme-opt" type="button" data-theme="${t.id}">
+        <span class="theme-swatch" style="background:${t.swatch}"></span>${t.name}</button>`).join('')}
+    </div>
+  </div>`;
+}
+
+function mountThemePickers() {
+  $$('[data-theme-btn]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const menu = btn.parentElement.querySelector('[data-theme-menu]');
+      const isOpen = !menu.classList.contains('hidden');
+      $$('[data-theme-menu]').forEach((m) => m.classList.add('hidden'));
+      menu.classList.toggle('hidden', isOpen);
+    });
+  });
+  $$('[data-theme]').forEach((opt) => {
+    opt.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setTheme(opt.dataset.theme);
+      $$('[data-theme-menu]').forEach((m) => m.classList.add('hidden'));
+    });
+  });
+  document.addEventListener('click', () => {
+    $$('[data-theme-menu]').forEach((m) => m.classList.add('hidden'));
+  });
+  applyTheme(document.documentElement.dataset.theme || 'midnight');
+}
+
 /* ------------------------------- state ---------------------------------- */
 
 const state = {
@@ -59,19 +126,23 @@ const state = {
   discount: 0,
   activeCat: 'All',
   payMethod: 'cash',
-  tendered: 0,
   view: 'dashboard',
   boDate: null,
   premisesList: [],
+  brands: [],
   selectedPremises: null,
-  selectedOperator: null,
-  pin: ''
+  selectedStaff: null,
+  loginMode: 'operator',
+  pin: '',
+  kitchenRows: [],
+  kitchenTimer: null,
+  menuPremisesId: null
 };
 
 /* ------------------------------ screens --------------------------------- */
 
 function show(id) {
-  ['login', 'till', 'backoffice'].forEach((s) => {
+  ['login', 'till', 'kitchen', 'backoffice'].forEach((s) => {
     const el = document.getElementById(s);
     if (el) el.classList.toggle('hidden', s !== id);
   });
@@ -82,13 +153,22 @@ function show(id) {
 async function initLogin() {
   show('login');
   setLoginStep('premises');
+  state.selectedPremises = null;
+  state.selectedStaff = null;
+  state.pin = '';
   const grid = $('#premisesGrid');
   grid.innerHTML = '<div class="empty-state">Loading premises…</div>';
   try {
     const list = await api('/api/premises');
     state.premisesList = list;
     if (!list.length) {
-      grid.innerHTML = '<div class="empty-state">No active premises configured.</div>';
+      grid.innerHTML = `
+        <div class="empty-state">
+          <div class="es-icon">⌂</div>
+          <div class="es-title">No premises set up yet</div>
+          An administrator must create the first premises in the back office
+          before anyone can sign in.
+        </div>`;
       return;
     }
     grid.innerHTML = list.map((p) => `
@@ -108,98 +188,145 @@ async function initLogin() {
   }
 }
 
+function setLoginMode(mode) {
+  state.loginMode = mode;
+  $$('#loginTabs .login-tab').forEach((t) => t.classList.toggle('active', t.dataset.mode === mode));
+  const isKitchen = mode === 'kitchen';
+  $('#premisesSub').textContent = isKitchen
+    ? 'Choose the store whose kitchen you are working.'
+    : 'Choose the store you are operating the till for.';
+  if (state.selectedPremises) {
+    loadStaff();
+    setLoginStep('staff');
+  } else {
+    setLoginStep('premises');
+  }
+}
+
 function setLoginStep(step) {
   $('#stepPremises').classList.toggle('hidden', step !== 'premises');
-  $('#stepOperator').classList.toggle('hidden', step !== 'operator');
+  $('#stepStaff').classList.toggle('hidden', step !== 'staff');
   $('#stepPin').classList.toggle('hidden', step !== 'pin');
 }
 
 async function selectPremises(id) {
   const p = state.premisesList.find((x) => x.id === id);
+  if (!p) return;
   state.selectedPremises = p;
-  $('#operatorSub').textContent = `Select your name at ${p.name}.`;
-  const grid = $('#operatorGrid');
-  grid.innerHTML = '<div class="empty-state">Loading operators…</div>';
-  setLoginStep('operator');
+  await loadStaff();
+  setLoginStep('staff');
+}
+
+async function loadStaff() {
+  const p = state.selectedPremises;
+  const grid = $('#staffGrid');
+  const isKitchen = state.loginMode === 'kitchen';
+  $('#staffTitle').textContent = isKitchen ? 'Who is on the line?' : 'Who is on the till?';
+  $('#staffSub').textContent = isKitchen
+    ? `Select your name at ${p.name}.`
+    : `Select your name at ${p.name}.`;
+  grid.innerHTML = '<div class="empty-state">Loading…</div>';
   try {
-    const ops = await api('/api/operators?premises_id=' + id);
-    if (!ops.length) {
-      grid.innerHTML = '<div class="empty-state">No operators assigned to this premises yet.</div>';
+    const list = await api(
+      `/api/staff?premises_id=${p.id}&role=${isKitchen ? 'kitchen' : 'operator'}`
+    );
+    if (!list.length) {
+      grid.innerHTML = `
+        <div class="empty-state" style="grid-column:1/-1">
+          <div class="es-icon">☺</div>
+          <div class="es-title">No ${isKitchen ? 'kitchen' : 'till'} accounts here</div>
+          Ask a manager to create one for ${esc(p.name)}.
+        </div>`;
       return;
     }
-    grid.innerHTML = ops.map((o) => `
-      <button class="operator-opt" data-user="${esc(o.username)}">
-        <div class="oo-avatar">${esc(initials(o.full_name))}</div>
-        <div class="oo-name">${esc(o.full_name)}</div>
-        <div class="oo-user">${esc(o.username)}</div>
+    grid.innerHTML = list.map((u) => `
+      <button class="operator-opt" data-user="${esc(u.username)}">
+        <div class="oo-avatar">${esc(initials(u.full_name))}</div>
+        <div style="min-width:0">
+          <div class="oo-name">${esc(u.full_name)}</div>
+          <div class="oo-user">${esc(u.username)}</div>
+        </div>
       </button>`).join('');
     $$('.operator-opt', grid).forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.selectedOperator = ops.find((o) => o.username === btn.dataset.user);
-        startPin();
+        const staff = list.find((x) => x.username === btn.dataset.user);
+        startPin(staff);
       });
     });
   } catch (e) {
-    grid.innerHTML = `<div class="empty-state">${esc(e.message)}</div>`;
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${esc(e.message)}</div>`;
   }
 }
 
-function startPin() {
+function startPin(staff) {
+  state.selectedStaff = staff;
   state.pin = '';
-  $('#pinTitle').textContent = `Hi, ${state.selectedOperator.full_name.split(' ')[0]}`;
-  $('#pinSub').textContent = 'Enter your 4-digit till PIN';
+  $('#pinTitle').textContent = `Hi ${String(staff.full_name).split(' ')[0]}`;
+  $('#pinSub').textContent = state.loginMode === 'kitchen'
+    ? 'Enter your kitchen PIN'
+    : 'Enter your till PIN';
   $('#pinError').classList.add('hidden');
   renderPinDots();
   setLoginStep('pin');
 }
 
 function renderPinDots(error = false) {
-  const dots = $$('#pinDots .pin-dot');
-  dots.forEach((d, i) => {
-    d.classList.toggle('filled', i < state.pin.length && !error);
-    d.classList.toggle('error', error);
-  });
+  const wrap = $('#pinDots');
+  const n = Math.max(4, state.pin.length);
+  wrap.innerHTML = Array.from({ length: n }, (_, i) =>
+    `<div class="pin-dot ${i < state.pin.length ? 'filled' : ''} ${error ? 'error' : ''}"></div>`
+  ).join('');
 }
 
 function buildKeypad() {
-  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫'];
-  const pad = $('#keypad');
-  pad.innerHTML = keys.map((k) => `
-    <button class="key ${k === 'C' || k === '⌫' ? 'fn' : ''}" data-key="${k}">${k}</button>
-  `).join('');
-  $$('.key', pad).forEach((b) => b.addEventListener('click', () => onKey(b.dataset.key)));
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', '✓'];
+  $('#keypad').innerHTML = keys.map((k) => {
+    const fn = k === '⌫' || k === '✓';
+    return `<button class="key ${fn ? 'fn' : ''}" data-k="${k}">${k}</button>`;
+  }).join('');
+  $$('#keypad .key').forEach((b) => b.addEventListener('click', () => onKey(b.dataset.k)));
 }
 
 function onKey(k) {
-  if (k === 'C') { state.pin = ''; renderPinDots(); return; }
-  if (k === '⌫') { state.pin = state.pin.slice(0, -1); renderPinDots(); return; }
-  if (state.pin.length >= 4) return;
+  if (k === '⌫') {
+    state.pin = state.pin.slice(0, -1);
+    renderPinDots();
+    return;
+  }
+  if (k === '✓') { submitPin(); return; }
+  if (state.pin.length >= 12) return;
   state.pin += k;
   renderPinDots();
-  if (state.pin.length === 4) setTimeout(submitOperatorPin, 110);
+  if (state.pin.length === 4) {
+    // 4-digit PINs are the norm — submit without an extra tap.
+    setTimeout(() => { if (state.pin.length === 4) submitPin(); }, 140);
+  }
 }
 
-async function submitOperatorPin() {
+async function submitPin() {
+  if (!state.pin || !state.selectedStaff) return;
   const errBox = $('#pinError');
   errBox.classList.add('hidden');
   try {
     const res = await api('/api/login', {
       method: 'POST',
       body: {
-        mode: 'operator',
-        username: state.selectedOperator.username,
+        mode: state.loginMode,
+        username: state.selectedStaff.username,
         secret: state.pin,
         premises_id: state.selectedPremises.id
       }
     });
     state.user = res.user;
+    applyTheme(res.user.theme || 'midnight');
     state.pin = '';
-    await enterTill();
+    if (res.user.role === 'kitchen') await enterKitchen();
+    else await enterTill();
   } catch (e) {
-    renderPinDots(true);
     errBox.textContent = e.message;
     errBox.classList.remove('hidden');
     state.pin = '';
+    renderPinDots(true);
     setTimeout(() => { renderPinDots(); }, 700);
   }
 }
@@ -237,6 +364,7 @@ async function submitBackoffice() {
       body: { mode: 'backoffice', username, secret }
     });
     state.user = res.user;
+    applyTheme(res.user.theme || 'midnight');
     closeBackofficeLogin();
     await enterBackoffice();
   } catch (e) {
@@ -312,12 +440,17 @@ async function enterTill() {
   state.menu = await api('/api/menu');
   state.cart.clear();
   state.discount = 0;
+  state.activeCat = 'All';
   $('#discountInput').value = '';
 
   buildCategories();
   renderMenu();
   renderCart();
   startClock();
+
+  if (!state.menu.length) {
+    toast('This premises has no menu items yet — ask a manager.', 'warn', 5000);
+  }
 
   if (!state.shift) {
     setTimeout(() => openShiftModal(), 260);
@@ -330,7 +463,9 @@ function startClock() {
   if (startClock._t) clearInterval(startClock._t);
   const tick = () => {
     const now = new Date();
-    $('#tillClock').textContent = now.toLocaleTimeString('en-GB', { hour12: false });
+    const t = now.toLocaleTimeString('en-GB', { hour12: false });
+    const a = $('#tillClock'); if (a) a.textContent = t;
+    const b = $('#kClock'); if (b) b.textContent = t;
   };
   tick();
   startClock._t = setInterval(tick, 1000);
@@ -358,13 +493,12 @@ function renderMenu() {
   }
   grid.innerHTML = items.map((m) => {
     const inCart = state.cart.get(m.id);
-    return `
-      <button class="menu-card" data-id="${m.id}">
-        ${inCart ? `<span class="mc-badge">${inCart.qty}</span>` : ''}
-        <span class="mc-cat">${esc(m.category)}</span>
-        <span class="mc-name">${esc(m.name)}</span>
-        <span class="mc-price">${money(m.price)}</span>
-      </button>`;
+    return `<button class="menu-card" data-id="${m.id}">
+      ${inCart ? `<span class="mc-badge">${inCart.qty}</span>` : ''}
+      <span class="mc-cat">${esc(m.category)}</span>
+      <span class="mc-name">${esc(m.name)}</span>
+      <span class="mc-price">${money(m.price)}</span>
+    </button>`;
   }).join('');
   $$('.menu-card', grid).forEach((b) => b.addEventListener('click', () => addToCart(Number(b.dataset.id))));
 }
@@ -372,9 +506,9 @@ function renderMenu() {
 function addToCart(id) {
   const item = state.menu.find((m) => m.id === id);
   if (!item) return;
-  const line = state.cart.get(id) || { item, qty: 0 };
-  line.qty += 1;
-  state.cart.set(id, line);
+  const line = state.cart.get(id);
+  if (line) line.qty += 1;
+  else state.cart.set(id, { item, qty: 1 });
   renderMenu();
   renderCart();
 }
@@ -384,48 +518,48 @@ function changeQty(id, delta) {
   if (!line) return;
   line.qty += delta;
   if (line.qty <= 0) state.cart.delete(id);
-  else state.cart.set(id, line);
   renderMenu();
   renderCart();
 }
 
 function cartTotals() {
   let subtotal = 0;
-  for (const l of state.cart.values()) subtotal += l.item.price * l.qty;
+  state.cart.forEach((l) => { subtotal += l.item.price * l.qty; });
   subtotal = Math.round(subtotal * 100) / 100;
-  let discount = Math.min(state.discount || 0, subtotal);
-  discount = Math.round(discount * 100) / 100;
-  const total = Math.round((subtotal - discount) * 100) / 100;
-  return { subtotal, discount, total };
+  const discount = Math.min(state.discount, subtotal);
+  return { subtotal, discount, total: Math.round((subtotal - discount) * 100) / 100 };
 }
 
 function renderCart() {
   const wrap = $('#cartItems');
-  const lines = Array.from(state.cart.values());
-  if (!lines.length) {
-    wrap.innerHTML = `<div class="cart-empty"><div class="ce-icon">🧾</div>Tap a menu item to start a sale.</div>`;
+  if (!state.cart.size) {
+    wrap.innerHTML = `<div class="cart-empty">
+      <div class="ce-icon">🛒</div>
+      Tap a menu item to start a sale.
+    </div>`;
   } else {
-    wrap.innerHTML = lines.map((l) => `
+    wrap.innerHTML = Array.from(state.cart.values()).map((l) => `
       <div class="cart-line">
-        <div class="cl-name">${esc(l.item.name)}</div>
-        <div class="cl-price">${money(l.item.price * l.qty)}</div>
-        <div class="cl-controls">
-          <button class="qty-btn" data-act="dec" data-id="${l.item.id}">−</button>
-          <span class="qty-val">${l.qty}</span>
-          <button class="qty-btn" data-act="inc" data-id="${l.item.id}">+</button>
+        <div style="flex:1;min-width:0">
+          <div class="cl-name">${esc(l.item.name)}</div>
+          <div style="font-size:11px;color:var(--text-faint)" class="mono">${money(l.item.price)} each</div>
         </div>
-        <div style="text-align:right;font-size:11.5px;color:var(--text-faint)" class="mono">@ ${money(l.item.price)}</div>
+        <div class="cl-controls">
+          <button class="qty-btn" data-minus="${l.item.id}">−</button>
+          <span class="qty-val">${l.qty}</span>
+          <button class="qty-btn" data-plus="${l.item.id}">+</button>
+        </div>
+        <div class="cl-price">${money(l.item.price * l.qty)}</div>
       </div>`).join('');
-    $$('.qty-btn', wrap).forEach((b) => b.addEventListener('click', () => {
-      changeQty(Number(b.dataset.id), b.dataset.act === 'inc' ? 1 : -1);
-    }));
+    $$('[data-plus]', wrap).forEach((b) => b.addEventListener('click', () => changeQty(Number(b.dataset.plus), 1)));
+    $$('[data-minus]', wrap).forEach((b) => b.addEventListener('click', () => changeQty(Number(b.dataset.minus), -1)));
   }
   const t = cartTotals();
-  $('#sumSubtotal').textContent = t.subtotal.toFixed(2);
-  $('#sumDiscount').textContent = t.discount.toFixed(2);
-  $('#sumTotal').textContent = t.total.toFixed(2);
-  $('#payBtn').disabled = lines.length === 0 || !state.shift;
-  $('#payBtn').textContent = state.shift ? `Charge ${money(t.total)}` : 'Open shift first';
+  $('#sumSubtotal').textContent = money(t.subtotal);
+  $('#sumDiscount').textContent = money(t.discount);
+  $('#sumTotal').textContent = money(t.total);
+  $('#cartRef').textContent = state.cart.size ? `${state.cart.size} line(s)` : 'new sale';
+  $('#payBtn').disabled = !state.cart.size;
 }
 
 /* ------------------------------ shift ----------------------------------- */
@@ -442,7 +576,7 @@ function openShiftModal() {
     </p>`;
   openModal({
     title: 'Open shift',
-    subtitle: `${state.premises.name} · ${state.user.full_name}`,
+    subtitle: `${state.premises ? state.premises.name : ''} · ${state.user.full_name}`,
     body,
     footer: `
       <button class="btn btn-ghost" data-close>Cancel</button>
@@ -487,9 +621,9 @@ async function showShiftPanel() {
       <input class="input" id="closeNotes" placeholder="e.g. short by $2 — pending investigation" />
     </div>
     <div style="display:flex;justify-content:space-between;padding:14px 0 0;font-size:13px;color:var(--text-dim)">
-      <span>Expected in drawer</span><span class="mono" style="color:#ffc07a">${money(expected)}</span>
+      <span>Expected in drawer</span><span class="mono" style="color:var(--accent-soft)">${money(expected)}</span>
     </div>
-    <div id="variancePreview" style="display:flex;justify-content:space-between;padding:6px 0 0;font-size:13px;color:var(--text-dim)">
+    <div style="display:flex;justify-content:space-between;padding:6px 0 0;font-size:13px;color:var(--text-dim)">
       <span>Variance</span><span class="mono" id="varianceValue">$0.00</span>
     </div>`;
 
@@ -507,7 +641,7 @@ async function showShiftPanel() {
     const v = Math.round(((Number(counted.value) || 0) - expected) * 100) / 100;
     const el = $('#varianceValue');
     el.textContent = (v > 0 ? '+' : '') + v.toFixed(2);
-    el.style.color = v === 0 ? '#7ee2a8' : (v > 0 ? '#9adcff' : '#ffa3a3');
+    el.style.color = v === 0 ? 'var(--ok-soft)' : (v > 0 ? 'var(--info-soft)' : 'var(--bad-soft)');
   };
   counted.addEventListener('input', updateVar);
   updateVar();
@@ -535,7 +669,6 @@ function openPaymentModal() {
   if (!state.shift) { openShiftModal(); return; }
   const t = cartTotals();
   state.payMethod = 'cash';
-  state.tendered = t.total;
 
   const quick = [t.total, 5, 10, 20, 50, 100].filter((v, i, a) => a.indexOf(v) === i).slice(0, 4);
 
@@ -628,6 +761,9 @@ async function completeSale() {
 function showReceipt(res) {
   const o = res.order;
   const change = o.change_due || 0;
+  const invoiceUrl = res.invoice_url || (o.invoice_token ? `/invoice/${o.invoice_token}` : null);
+  const absolute = invoiceUrl ? location.origin + invoiceUrl : null;
+
   const body = `
     <div class="receipt-success">
       <div class="rs-check">✓</div>
@@ -643,28 +779,54 @@ function showReceipt(res) {
           <span>${i.qty} × ${esc(i.name)}</span>
           <span class="mono">${money(i.line_total)}</span>
         </div>`).join('')}
-      ${o.discount > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0;color:#7ee2a8">
+      ${o.discount > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0;color:var(--ok-soft)">
           <span>Discount</span><span class="mono">−${money(o.discount)}</span></div>` : ''}
       <div style="display:flex;justify-content:space-between;font-size:16px;font-weight:800;padding:10px 0 0;border-top:1px solid var(--line);margin-top:8px">
-        <span>Total</span><span class="mono" style="color:#ffc07a">${money(o.total)}</span>
+        <span>Total</span><span class="mono" style="color:var(--accent-soft)">${money(o.total)}</span>
       </div>
-    </div>`;
+    </div>
+    ${absolute ? `
+      <div class="field" style="margin-top:18px">
+        <label>Printer link</label>
+        <input class="input mono" id="invLink" readonly value="${esc(absolute)}" style="font-size:11.5px" />
+      </div>` : ''}`;
 
   openModal({
     title: 'Receipt',
     subtitle: new Date(o.created_at).toLocaleString('en-GB'),
     body,
-    footer: `<button class="btn btn-primary btn-block" data-close>New sale</button>`
+    footer: absolute
+      ? `<button class="btn btn-ghost" id="copyInv">Copy link</button>
+         <button class="btn btn-ghost" id="printInv">Print</button>
+         <button class="btn btn-primary" data-close>New sale</button>`
+      : `<button class="btn btn-primary btn-block" data-close>New sale</button>`
   });
+
+  if (absolute) {
+    $('#copyInv').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(absolute);
+        toast('Printer link copied', 'ok');
+      } catch (e) {
+        const inp = $('#invLink');
+        inp.select();
+        document.execCommand('copy');
+        toast('Printer link copied', 'ok');
+      }
+    });
+    $('#printInv').addEventListener('click', () => {
+      window.open(invoiceUrl + '?auto=1', '_blank', 'noopener');
+    });
+  }
 }
 
 /* ------------------------------- modal ---------------------------------- */
 
-function openModal({ title, subtitle, body, footer }) {
+function openModal({ title, subtitle, body, footer, wide }) {
   const root = $('#modalRoot');
   root.innerHTML = `
     <div class="modal-backdrop" id="modalBackdrop">
-      <div class="modal">
+      <div class="modal ${wide ? 'wide' : ''}">
         <div class="modal-head">
           <div>
             <h2>${title}</h2>
@@ -683,15 +845,179 @@ function openModal({ title, subtitle, body, footer }) {
 
 function closeModal() { $('#modalRoot').innerHTML = ''; }
 
+/* ----------------------------- account ---------------------------------- */
+
+function openAccountModal() {
+  if (!state.user) return;
+  const body = `
+    <div style="display:flex;align-items:center;gap:14px;margin-bottom:20px">
+      <div class="u-avatar" style="width:48px;height:48px;font-size:17px">${esc(initials(state.user.full_name))}</div>
+      <div>
+        <div style="font-weight:750;font-size:15px">${esc(state.user.full_name)}</div>
+        <div style="font-size:12px;color:var(--text-faint)" class="mono">${esc(state.user.username)} · ${esc(state.user.role)}</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Theme</label>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        ${THEMES.map((t) => `<button class="btn btn-ghost btn-sm" data-acct-theme="${t.id}"
+          style="${t.id === state.user.theme ? 'border-color:var(--brand);color:var(--accent-soft)' : ''}">
+          <span class="theme-swatch" style="background:${t.swatch};display:inline-block;margin-right:6px;vertical-align:-3px"></span>${t.name}
+        </button>`).join('')}
+      </div>
+    </div>
+
+    <div style="border-top:1px solid var(--line-soft);margin:20px 0 16px"></div>
+
+    <div class="field">
+      <label>Current ${state.user.role === 'operator' || state.user.role === 'kitchen' ? 'PIN' : 'password'}</label>
+      <input class="input" id="acctCurrent" type="password" autocomplete="current-password" />
+    </div>
+    <div class="field" style="margin-top:12px">
+      <label>New ${state.user.role === 'operator' || state.user.role === 'kitchen' ? 'PIN' : 'password'}</label>
+      <input class="input" id="acctNew" type="password" autocomplete="new-password" />
+    </div>
+    <div class="field" style="margin-top:12px">
+      <label>Confirm new</label>
+      <input class="input" id="acctConfirm" type="password" autocomplete="new-password" />
+    </div>`;
+
+  openModal({
+    title: 'My account',
+    subtitle: 'Theme and sign-in secret',
+    body,
+    footer: `
+      <button class="btn btn-ghost" data-close>Close</button>
+      <button class="btn btn-primary" id="acctSave">Change secret</button>`
+  });
+
+  $$('[data-acct-theme]').forEach((b) => b.addEventListener('click', () => {
+    setTheme(b.dataset.acctTheme);
+    $$('[data-acct-theme]').forEach((x) => {
+      const on = x.dataset.acctTheme === b.dataset.acctTheme;
+      x.style.borderColor = on ? 'var(--brand)' : '';
+      x.style.color = on ? 'var(--accent-soft)' : '';
+    });
+  }));
+
+  $('#acctSave').addEventListener('click', async () => {
+    const cur = $('#acctCurrent').value;
+    const next = $('#acctNew').value;
+    const conf = $('#acctConfirm').value;
+    if (!cur) return toast('Enter your current secret', 'bad');
+    if (isPin && !/^\d{4}$/.test(next)) return toast('PIN must be exactly 4 digits', 'bad');
+    if (next.length < 4) return toast('New secret must be at least 4 characters', 'bad');
+    if (next !== conf) return toast('New secrets do not match', 'bad');
+    try {
+      await api('/api/me/secret', { method: 'POST', body: { current_secret: cur, new_secret: next } });
+      toast('Secret updated', 'ok');
+      closeModal();
+    } catch (e) { toast(e.message, 'bad'); }
+  });
+}
+
+/* ============================== KITCHEN ================================= */
+
+async function enterKitchen() {
+  show('kitchen');
+  const me = await api('/api/me');
+  state.user = me.user;
+  state.premises = me.premises;
+
+  $('#kPremisesName').textContent = me.premises ? me.premises.name : '—';
+  $('#kPremisesCode').textContent = me.premises ? me.premises.code : '—';
+  $('#kUserName').textContent = me.user.full_name;
+  $('#kUserRole').textContent = me.user.role;
+  $('#kAvatar').textContent = initials(me.user.full_name);
+
+  startClock();
+  await loadKitchen();
+  if (state.kitchenTimer) clearInterval(state.kitchenTimer);
+  state.kitchenTimer = setInterval(loadKitchen, 10000);
+}
+
+async function loadKitchen() {
+  try {
+    const rows = await api('/api/kitchen/orders');
+    state.kitchenRows = rows;
+    renderKitchen(rows);
+  } catch (e) {
+    if (e.status === 401 || e.status === 403) {
+      clearInterval(state.kitchenTimer);
+      toast('Session expired — please sign in again', 'warn', 5000);
+      setTimeout(() => logout(), 900);
+    }
+  }
+}
+
+function renderKitchen(rows) {
+  const cols = {
+    new: rows.filter((r) => r.kitchen_status === 'new'),
+    preparing: rows.filter((r) => r.kitchen_status === 'preparing'),
+    ready: rows.filter((r) => r.kitchen_status === 'ready')
+  };
+  $('#kCountNew').textContent = cols.new.length;
+  $('#kCountPreparing').textContent = cols.preparing.length;
+  $('#kCountReady').textContent = cols.ready.length;
+
+  const target = { new: '#kColNew', preparing: '#kColPreparing', ready: '#kColReady' };
+  const nextLabel = { new: 'Start preparing', preparing: 'Mark ready', ready: 'Served' };
+  const nextStatus = { new: 'preparing', preparing: 'ready', ready: 'served' };
+
+  Object.keys(cols).forEach((key) => {
+    const el = $(target[key]);
+    if (!cols[key].length) {
+      el.innerHTML = `<div class="kempty">Nothing here.</div>`;
+      return;
+    }
+    el.innerHTML = cols[key].map((r) => {
+      const mins = Math.max(0, Math.round((Date.now() - new Date(r.created_at).getTime()) / 60000));
+      return `<div class="kticket" data-order="${r.id}">
+        <div class="kt-top">
+          <span class="kt-ref">${esc(r.ref)}</span>
+          <span class="kt-time">${new Date(r.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · ${mins}m</span>
+        </div>
+        <div class="kt-items">
+          ${r.items.map((i) => `<div class="kt-item"><span class="kt-qty">${i.qty}×</span><span>${esc(i.name)}</span></div>`).join('')}
+        </div>
+        ${r.note ? `<div class="kt-note">Note: ${esc(r.note)}</div>` : ''}
+        <div class="kt-actions">
+          <button class="btn btn-primary btn-sm" data-bump="${r.id}" data-to="${nextStatus[key]}">${nextLabel[key]}</button>
+        </div>
+      </div>`;
+    }).join('');
+  });
+
+  $$('[data-bump]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try {
+      await api(`/api/kitchen/orders/${b.dataset.bump}`, {
+        method: 'PATCH',
+        body: { status: b.dataset.to }
+      });
+      await loadKitchen();
+    } catch (e) {
+      toast(e.message, 'bad');
+      b.disabled = false;
+    }
+  }));
+}
+
 /* ============================ BACK OFFICE =============================== */
 
 async function enterBackoffice() {
   show('backoffice');
   const me = await api('/api/me');
   state.user = me.user;
+  state.premises = me.premises;
+
   $('#boUserName').textContent = me.user.full_name;
   $('#boUserRole').textContent = me.user.role;
   $('#boAvatar').textContent = initials(me.user.full_name);
+  $('#boScopeLabel').textContent = me.user.role === 'admin'
+    ? 'Group view'
+    : (me.premises ? me.premises.name : 'Scoped view');
 
   if (!$('#boDate').value) {
     const today = new Date();
@@ -700,11 +1026,18 @@ async function enterBackoffice() {
   }
   state.boDate = $('#boDate').value;
 
-  $$('.bo-nav-item').forEach((b) => b.addEventListener('click', () => {
-    state.view = b.dataset.view;
-    $$('.bo-nav-item').forEach((x) => x.classList.toggle('active', x === b));
-    renderBackoffice();
-  }));
+  if (!state.brands.length) {
+    try { state.brands = await api('/api/manage/brands'); } catch (e) { state.brands = []; }
+  }
+
+  if (!state._boNavBound) {
+    state._boNavBound = true;
+    $$('.bo-nav-item').forEach((b) => b.addEventListener('click', () => {
+      state.view = b.dataset.view;
+      $$('.bo-nav-item').forEach((x) => x.classList.toggle('active', x === b));
+      renderBackoffice();
+    }));
+  }
 
   await renderBackoffice();
 }
@@ -712,12 +1045,13 @@ async function enterBackoffice() {
 async function renderBackoffice() {
   const content = $('#boContent');
   const titles = {
-    dashboard: ['Dashboard', 'Group performance for the selected day'],
-    orders: ['Sales', 'Every transaction, across every premises'],
-    shifts: ['Shifts & cash-up', 'Float, expected cash and variance per shift'],
-    premises: ['Premises', 'All stores on the platform'],
-    staff: ['Staff', 'Operators, managers and administrators'],
-    audit: ['Audit trail', 'Every sensitive action is logged']
+    dashboard: ['Dashboard', state.user.role === 'admin' ? 'Group performance for the selected day' : 'Your premises performance'],
+    orders:    ['Sales', state.user.role === 'admin' ? 'Every transaction, across every premises' : 'Every transaction at your premises'],
+    shifts:    ['Shifts & cash-up', 'Float, expected cash and variance per shift'],
+    premises:  ['Premises', state.user.role === 'admin' ? 'All stores on the platform' : 'Your store'],
+    staff:     ['Staff', 'Operators, kitchen, managers and administrators'],
+    menu:      ['Menu', 'Items and prices available at the till'],
+    audit:     ['Audit trail', 'Every sensitive action is logged']
   };
   const [title, sub] = titles[state.view] || titles.dashboard;
   $('#boTitle').textContent = title;
@@ -730,11 +1064,14 @@ async function renderBackoffice() {
     else if (state.view === 'shifts') await viewShifts(content);
     else if (state.view === 'premises') await viewPremises(content);
     else if (state.view === 'staff') await viewStaff(content);
+    else if (state.view === 'menu') await viewMenu(content);
     else if (state.view === 'audit') await viewAudit(content);
   } catch (e) {
     content.innerHTML = `<div class="empty-state">${esc(e.message)}</div>`;
   }
 }
+
+/* ---------------------------- dashboard --------------------------------- */
 
 async function viewDashboard(content) {
   const date = state.boDate;
@@ -742,6 +1079,27 @@ async function viewDashboard(content) {
     api('/api/backoffice/overview?date=' + encodeURIComponent(date)),
     api('/api/backoffice/series?days=14')
   ]);
+
+  if (!data.premises.length && state.user.role === 'admin') {
+    content.innerHTML = `
+      <div class="panel">
+        <div class="empty-state" style="padding:64px 24px">
+          <div class="es-icon">⌂</div>
+          <div class="es-title">Welcome to TIL</div>
+          <p style="max-width:44ch;margin:0 auto 20px">
+            There are no premises on the platform yet. Create your first store and
+            TIL will lay down its brand menu, ready for the till.
+          </p>
+          <button class="btn btn-primary" id="firstPremises">Create first premises</button>
+        </div>
+      </div>`;
+    $('#firstPremises').addEventListener('click', () => {
+      state.view = 'premises';
+      $$('.bo-nav-item').forEach((x) => x.classList.toggle('active', x.dataset.view === 'premises'));
+      renderBackoffice();
+    });
+    return;
+  }
 
   const maxHour = Math.max(1, ...data.byHour.map((h) => h.sales));
   const hours = Array.from({ length: 24 }, (_, h) => {
@@ -798,7 +1156,7 @@ async function viewDashboard(content) {
         <div class="panel">
           <div class="panel-head">
             <h2>Premises performance</h2>
-            <span class="ph-sub">${data.premises.length} stores</span>
+            <span class="ph-sub">${data.premises.length} store(s)</span>
           </div>
           <div class="panel-body tight">
             <div class="table-wrap">
@@ -816,7 +1174,7 @@ async function viewDashboard(content) {
                       </td>
                       <td style="color:var(--text-dim)">${esc(p.brand)}</td>
                       <td class="num">${p.orders}</td>
-                      <td class="num" style="color:#ffc07a;font-weight:700">${money(p.sales)}</td>
+                      <td class="num" style="color:var(--accent-soft);font-weight:700">${money(p.sales)}</td>
                       <td class="num">${p.open_shifts || 0}</td>
                     </tr>`).join('')}
                 </tbody>
@@ -871,7 +1229,7 @@ async function viewDashboard(content) {
       <div class="panel-body tight">
         ${data.recent.length ? `<div class="table-wrap"><table class="data">
           <thead><tr><th>Ref</th><th>Time</th><th>Premises</th><th>Operator</th>
-            <th>Method</th><th class="num">Total</th></tr></thead>
+            <th>Method</th><th>Kitchen</th><th class="num">Total</th><th></th></tr></thead>
           <tbody>${data.recent.map((o) => `
             <tr>
               <td class="mono" style="font-size:12px">${esc(o.ref)}</td>
@@ -879,16 +1237,20 @@ async function viewDashboard(content) {
               <td>${esc(o.premises)}</td>
               <td style="color:var(--text-dim)">${esc(o.operator)}</td>
               <td><span class="pill ${o.status === 'void' ? 'bad' : 'info'}">${esc(o.status === 'void' ? 'void' : o.payment_method)}</span></td>
+              <td><span class="pill ${o.kitchen_status === 'served' ? 'ok' : o.kitchen_status === 'ready' ? 'warn' : ''}">${esc(o.kitchen_status || 'new')}</span></td>
               <td class="num" style="font-weight:700">${money(o.total)}</td>
+              <td><a class="link-btn" href="/invoice/${esc(o.invoice_token)}" target="_blank" rel="noopener">Receipt</a></td>
             </tr>`).join('')}</tbody>
         </table></div>` : '<div class="empty-state">No transactions on this date.</div>'}
       </div>
     </div>`;
 }
 
+/* ------------------------------ sales ----------------------------------- */
+
 async function viewOrders(content) {
   const rows = await api('/api/backoffice/orders?date=' + encodeURIComponent(state.boDate));
-  const isAdmin = state.user.role === 'admin' || state.user.role === 'manager';
+  const canVoid = state.user.role === 'admin' || state.user.role === 'manager';
   content.innerHTML = `
     <div class="panel">
       <div class="panel-head">
@@ -898,7 +1260,7 @@ async function viewOrders(content) {
       <div class="panel-body tight">
         ${rows.length ? `<div class="table-wrap"><table class="data">
           <thead><tr><th>Ref</th><th>Time</th><th>Premises</th><th>Operator</th>
-            <th>Method</th><th class="num">Subtotal</th><th class="num">Discount</th>
+            <th>Method</th><th>Kitchen</th><th class="num">Subtotal</th><th class="num">Discount</th>
             <th class="num">Total</th><th>Status</th><th></th></tr></thead>
           <tbody>${rows.map((o) => `
             <tr>
@@ -907,12 +1269,16 @@ async function viewOrders(content) {
               <td>${esc(o.premises)}</td>
               <td style="color:var(--text-dim)">${esc(o.operator)}</td>
               <td style="text-transform:capitalize;color:var(--text-dim)">${esc(o.payment_method)}</td>
+              <td><span class="pill ${o.kitchen_status === 'served' ? 'ok' : o.kitchen_status === 'ready' ? 'warn' : ''}">${esc(o.kitchen_status || 'new')}</span></td>
               <td class="num">${money(o.subtotal)}</td>
               <td class="num">${o.discount ? money(o.discount) : '—'}</td>
-              <td class="num" style="font-weight:700;color:#ffc07a">${money(o.total)}</td>
+              <td class="num" style="font-weight:700;color:var(--accent-soft)">${money(o.total)}</td>
               <td><span class="pill ${o.status === 'void' ? 'bad' : 'ok'}">${esc(o.status)}</span></td>
-              <td>${isAdmin && o.status !== 'void'
-                ? `<button class="btn btn-danger btn-sm" data-void="${o.id}">Void</button>` : ''}</td>
+              <td style="white-space:nowrap">
+                <a class="link-btn" href="/invoice/${esc(o.invoice_token)}" target="_blank" rel="noopener">Receipt</a>
+                ${canVoid && o.status !== 'void'
+                  ? `<button class="btn btn-danger btn-sm" data-void="${o.id}" style="margin-left:8px">Void</button>` : ''}
+              </td>
             </tr>`).join('')}</tbody>
         </table></div>` : '<div class="empty-state">No transactions for this date.</div>'}
       </div>
@@ -927,6 +1293,8 @@ async function viewOrders(content) {
     } catch (e) { toast(e.message, 'bad'); }
   }));
 }
+
+/* ------------------------------ shifts ---------------------------------- */
 
 async function viewShifts(content) {
   const data = await api('/api/backoffice/overview?date=' + encodeURIComponent(state.boDate));
@@ -962,58 +1330,483 @@ async function viewShifts(content) {
     </div>`;
 }
 
+/* ---------------------------- premises ---------------------------------- */
+
 async function viewPremises(content) {
-  const data = await api('/api/backoffice/overview?date=' + encodeURIComponent(state.boDate));
+  const [rows, overview] = await Promise.all([
+    api('/api/manage/premises'),
+    api('/api/backoffice/overview?date=' + encodeURIComponent(state.boDate))
+  ]);
   const isAdmin = state.user.role === 'admin';
+  const salesById = {};
+  overview.premises.forEach((p) => { salesById[p.id] = p; });
+
   content.innerHTML = `
+    <div class="bo-toolbar">
+      <span class="ph-sub" style="font-size:12px;color:var(--text-faint)">${rows.length} premises</span>
+      <div class="spacer"></div>
+      ${isAdmin ? '<button class="btn btn-primary btn-sm" id="newPremises">+ New premises</button>' : ''}
+    </div>
     <div class="panel">
-      <div class="panel-head"><h2>All premises</h2><span class="ph-sub">${data.premises.length} stores</span></div>
+      <div class="panel-head"><h2>Premises register</h2><span class="ph-sub">each store is fully isolated</span></div>
       <div class="panel-body tight">
-        <table class="data">
-          <thead><tr><th>Code</th><th>Premises</th><th>Brand</th><th>City</th>
+        ${rows.length ? `<div class="table-wrap"><table class="data">
+          <thead><tr><th>Code</th><th>Premises</th><th>Brand</th><th>City</th><th>Phone</th>
             <th class="num">Sales today</th><th>Status</th><th></th></tr></thead>
-          <tbody>${data.premises.map((p) => `
+          <tbody>${rows.map((p) => `
             <tr>
               <td class="mono" style="font-size:12px">${esc(p.code)}</td>
               <td style="font-weight:600">${esc(p.name)}</td>
               <td style="color:var(--text-dim)">${esc(p.brand)}</td>
               <td style="color:var(--text-dim)">${esc(p.city || '—')}</td>
-              <td class="num" style="color:#ffc07a">${money(p.sales)}</td>
+              <td style="color:var(--text-dim)" class="mono">${esc(p.phone || '—')}</td>
+              <td class="num" style="color:var(--accent-soft)">${money((salesById[p.id] || {}).sales || 0)}</td>
               <td><span class="pill ${p.active ? 'ok' : 'bad'}">${p.active ? 'active' : 'inactive'}</span></td>
-              <td>${isAdmin ? `<button class="btn btn-ghost btn-sm" data-toggle="${p.id}">${p.active ? 'Disable' : 'Enable'}</button>` : ''}</td>
+              <td style="white-space:nowrap">
+                ${isAdmin ? `<button class="btn btn-ghost btn-sm" data-edit="${p.id}">Edit</button>
+                <button class="btn btn-ghost btn-sm" data-toggle="${p.id}">${p.active ? 'Disable' : 'Enable'}</button>` : ''}
+              </td>
             </tr>`).join('')}</tbody>
-        </table>
+        </table></div>` : `<div class="empty-state">
+          <div class="es-icon">⌂</div>
+          <div class="es-title">No premises yet</div>
+          Create the first store to get started.
+        </div>`}
       </div>
     </div>`;
-  $$('[data-toggle]', content).forEach((b) => b.addEventListener('click', async () => {
+
+  if (isAdmin) {
+    const np = $('#newPremises');
+    if (np) np.addEventListener('click', () => openPremisesForm(null, rows));
+    $$('[data-edit]', content).forEach((b) => b.addEventListener('click', () => {
+      const p = rows.find((x) => x.id === Number(b.dataset.edit));
+      openPremisesForm(p, rows);
+    }));
+    $$('[data-toggle]', content).forEach((b) => b.addEventListener('click', async () => {
+      const p = rows.find((x) => x.id === Number(b.dataset.toggle));
+      try {
+        await api(`/api/manage/premises/${p.id}`, { method: 'PATCH', body: { active: !p.active } });
+        toast(`${p.name} ${p.active ? 'disabled' : 'enabled'}`, 'ok');
+        renderBackoffice();
+      } catch (e) { toast(e.message, 'bad'); }
+    }));
+  }
+}
+
+function openPremisesForm(p, all) {
+  const isEdit = !!p;
+  const body = `
+    <div class="form-grid">
+      <div class="field">
+        <label>Premises code</label>
+        <input class="input mono" id="pCode" maxlength="12" placeholder="e.g. CI-AVONDALE"
+          value="${isEdit ? esc(p.code) : ''}" ${isEdit ? 'disabled' : ''} />
+      </div>
+      <div class="field">
+        <label>Brand</label>
+        <select class="select" id="pBrand" ${isEdit ? 'disabled' : ''}>
+          ${state.brands.map((b) => `<option value="${esc(b)}" ${isEdit && p.brand === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field span2">
+        <label>Premises name</label>
+        <input class="input" id="pName" placeholder="e.g. Chicken Inn Avondale" value="${isEdit ? esc(p.name) : ''}" />
+      </div>
+      <div class="field">
+        <label>City</label>
+        <input class="input" id="pCity" placeholder="Harare" value="${isEdit ? esc(p.city || '') : ''}" />
+      </div>
+      <div class="field">
+        <label>Phone</label>
+        <input class="input" id="pPhone" placeholder="+263 ..." value="${isEdit ? esc(p.phone || '') : ''}" />
+      </div>
+      <div class="field span2">
+        <label>Address</label>
+        <input class="input" id="pAddress" placeholder="Street, suburb" value="${isEdit ? esc(p.address || '') : ''}" />
+      </div>
+      ${isEdit ? '' : `
+      <div class="field span2" style="flex-direction:row;align-items:center;gap:10px">
+        <input type="checkbox" id="pTemplate" checked style="width:16px;height:16px" />
+        <label for="pTemplate" style="margin:0;text-transform:none;letter-spacing:0;font-size:13px">
+          Pre-load the brand menu template so the till works immediately
+        </label>
+      </div>`}
+    </div>
+    ${isEdit ? '' : `<p style="font-size:12px;color:var(--text-faint);margin:14px 0 0">
+      The code is permanent and is printed on every receipt reference. Choose carefully.</p>`}`;
+
+  openModal({
+    title: isEdit ? 'Edit premises' : 'New premises',
+    subtitle: isEdit ? p.code : 'Create a store on the platform',
+    body,
+    wide: true,
+    footer: `
+      <button class="btn btn-ghost" data-close>Cancel</button>
+      <button class="btn btn-primary" id="savePremises">${isEdit ? 'Save changes' : 'Create premises'}</button>`
+  });
+
+  $('#savePremises').addEventListener('click', async () => {
     try {
-      await api(`/api/backoffice/premises/${b.dataset.toggle}/toggle`, { method: 'POST' });
-      toast('Premises updated', 'ok');
+      if (isEdit) {
+        await api(`/api/manage/premises/${p.id}`, {
+          method: 'PATCH',
+          body: {
+            name: $('#pName').value,
+            city: $('#pCity').value,
+            phone: $('#pPhone').value,
+            address: $('#pAddress').value
+          }
+        });
+        toast('Premises updated', 'ok');
+      } else {
+        const res = await api('/api/manage/premises', {
+          method: 'POST',
+          body: {
+            code: $('#pCode').value,
+            name: $('#pName').value,
+            brand: $('#pBrand').value,
+            city: $('#pCity').value,
+            phone: $('#pPhone').value,
+            address: $('#pAddress').value,
+            with_template: $('#pTemplate').checked
+          }
+        });
+        toast(`${res.premises.name} created`, 'ok');
+      }
+      closeModal();
+      state.premisesList = [];
+      renderBackoffice();
+    } catch (e) { toast(e.message, 'bad', 4500); }
+  });
+}
+
+/* ------------------------------- staff ---------------------------------- */
+
+async function viewStaff(content) {
+  const [rows, premises] = await Promise.all([
+    api('/api/backoffice/staff'),
+    api('/api/manage/premises')
+  ]);
+  const isAdmin = state.user.role === 'admin';
+
+  content.innerHTML = `
+    <div class="bo-toolbar">
+      <span style="font-size:12px;color:var(--text-faint)">${rows.length} account(s)</span>
+      <div class="spacer"></div>
+      <button class="btn btn-primary btn-sm" id="newUser">+ New account</button>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Staff directory</h2><span class="ph-sub">PINs are never shown</span></div>
+      <div class="panel-body tight">
+        ${rows.length ? `<div class="table-wrap"><table class="data">
+          <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Premises</th>
+            <th>Status</th><th></th></tr></thead>
+          <tbody>${rows.map((u) => `
+            <tr>
+              <td style="font-weight:600">${esc(u.full_name)}</td>
+              <td class="mono" style="font-size:12px;color:var(--text-dim)">${esc(u.username)}</td>
+              <td><span class="pill ${u.role === 'admin' ? 'warn' : u.role === 'manager' ? 'info' : u.role === 'kitchen' ? '' : ''}">${esc(u.role)}</span></td>
+              <td style="color:var(--text-dim)">${esc(u.premises || 'All premises')}</td>
+              <td><span class="pill ${u.active ? 'ok' : 'bad'}">${u.active ? 'active' : 'disabled'}</span></td>
+              <td style="white-space:nowrap">
+                <button class="btn btn-ghost btn-sm" data-reset="${u.id}" data-name="${esc(u.full_name)}" data-role="${esc(u.role)}">${(u.role === 'operator' || u.role === 'kitchen') ? 'Reset PIN' : 'Reset password'}</button>
+                <button class="btn btn-ghost btn-sm" data-edit-user="${u.id}">Edit</button>
+              </td>
+            </tr>`).join('')}</tbody>
+        </table></div>` : '<div class="empty-state">No staff accounts yet.</div>'}
+      </div>
+    </div>`;
+
+  $('#newUser').addEventListener('click', () => openUserForm(null, premises));
+  $$('[data-edit-user]', content).forEach((b) => b.addEventListener('click', () => {
+    const u = rows.find((x) => x.id === Number(b.dataset.editUser));
+    openUserForm(u, premises);
+  }));
+  $$('[data-reset]', content).forEach((b) => b.addEventListener('click', () => {
+    openResetSecret(Number(b.dataset.reset), b.dataset.name, b.dataset.role);
+  }));
+}
+
+function openUserForm(u, premises) {
+  const isEdit = !!u;
+  const isAdmin = state.user.role === 'admin';
+  const roles = isAdmin ? ['admin', 'manager', 'operator', 'kitchen'] : ['operator', 'kitchen'];
+  const currentRole = isEdit ? u.role : 'operator';
+
+  const body = `
+    <div class="form-grid">
+      <div class="field span2">
+        <label>Full name</label>
+        <input class="input" id="uName" placeholder="e.g. Tariro Moyo" value="${isEdit ? esc(u.full_name) : ''}" />
+      </div>
+      <div class="field">
+        <label>Username</label>
+        <input class="input mono" id="uUser" placeholder="tariro" value="${isEdit ? esc(u.username) : ''}" ${isEdit ? 'disabled' : ''} />
+      </div>
+      <div class="field">
+        <label>Role</label>
+        <select class="select" id="uRole" ${isEdit && !isAdmin ? 'disabled' : ''}>
+          ${roles.map((r) => `<option value="${r}" ${currentRole === r ? 'selected' : ''}>${r}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field span2">
+        <label>Premises</label>
+        <select class="select" id="uPremises" ${isEdit && !isAdmin ? 'disabled' : ''}>
+          <option value="">— none (admin only) —</option>
+          ${premises.map((p) => `<option value="${p.id}" ${isEdit && Number(u.premises_id) === p.id ? 'selected' : ''}>${esc(p.code)} · ${esc(p.name)}</option>`).join('')}
+        </select>
+      </div>
+      ${isEdit ? '' : `
+      <div class="field span2">
+        <label id="uSecretLabel">4-digit PIN</label>
+        <input class="input" id="uSecret" type="password" inputmode="numeric" maxlength="4"
+          placeholder="4 digits" autocomplete="new-password" />
+      </div>`}
+      ${isEdit ? `
+      <div class="field span2" style="flex-direction:row;align-items:center;gap:10px">
+        <input type="checkbox" id="uActive" ${u.active ? 'checked' : ''} style="width:16px;height:16px" />
+        <label for="uActive" style="margin:0;text-transform:none;letter-spacing:0;font-size:13px">Account is active</label>
+      </div>` : ''}
+    </div>
+    <p style="font-size:12px;color:var(--text-faint);margin:14px 0 0">
+      Operators and kitchen staff can only sign in at their own premises — the
+      server rejects any other store, not just the interface.
+    </p>`;
+
+  openModal({
+    title: isEdit ? 'Edit account' : 'New account',
+    subtitle: isEdit ? u.username : 'Create a till, kitchen or manager login',
+    body,
+    wide: true,
+    footer: `
+      <button class="btn btn-ghost" data-close>Cancel</button>
+      <button class="btn btn-primary" id="saveUser">${isEdit ? 'Save changes' : 'Create account'}</button>`
+  });
+
+  // Live-switch the secret field between a 4-digit till PIN and a password.
+  const syncSecretField = () => {
+    const roleEl = $('#uRole');
+    const labelEl = $('#uSecretLabel');
+    const inputEl = $('#uSecret');
+    if (!roleEl || !labelEl || !inputEl) return;
+    const pinRole = roleEl.value === 'operator' || roleEl.value === 'kitchen';
+    labelEl.textContent = pinRole ? '4-digit PIN' : 'Password';
+    inputEl.setAttribute('inputmode', pinRole ? 'numeric' : 'text');
+    inputEl.setAttribute('maxlength', pinRole ? '4' : '64');
+    inputEl.setAttribute('placeholder', pinRole ? '4 digits' : 'at least 4 characters');
+    inputEl.value = '';
+  };
+  if ($('#uRole') && $('#uSecret')) {
+    $('#uRole').addEventListener('change', syncSecretField);
+    syncSecretField();
+  }
+
+  $('#saveUser').addEventListener('click', async () => {
+    try {
+      if (isEdit) {
+        const payload = { full_name: $('#uName').value, active: $('#uActive').checked };
+        if (isAdmin) {
+          payload.role = $('#uRole').value;
+          payload.premises_id = $('#uPremises').value ? Number($('#uPremises').value) : null;
+        }
+        await api(`/api/manage/users/${u.id}`, { method: 'PATCH', body: payload });
+        toast('Account updated', 'ok');
+      } else {
+        const role = $('#uRole').value;
+        const secret = $('#uSecret').value;
+        if (role === 'operator' || role === 'kitchen') {
+          if (!/^\d{4}$/.test(secret)) return toast('Till and kitchen PINs must be exactly 4 digits', 'bad', 4200);
+        } else if (secret.length < 4) {
+          return toast('Password must be at least 4 characters', 'bad');
+        }
+        await api('/api/manage/users', {
+          method: 'POST',
+          body: {
+            full_name: $('#uName').value,
+            username: $('#uUser').value,
+            role,
+            premises_id: $('#uPremises').value ? Number($('#uPremises').value) : null,
+            secret
+          }
+        });
+        toast('Account created', 'ok');
+      }
+      closeModal();
+      renderBackoffice();
+    } catch (e) { toast(e.message, 'bad', 4500); }
+  });
+}
+
+function openResetSecret(id, name, role) {
+  const isPin = role === 'operator' || role === 'kitchen';
+  openModal({
+    title: 'Reset secret',
+    subtitle: name,
+    body: `
+      <div class="field">
+        <label>${isPin ? 'New 4-digit PIN' : 'New password'}</label>
+        <input class="input" id="rsSecret" type="password" ${isPin ? 'inputmode="numeric" maxlength="4" placeholder="4 digits"' : 'placeholder="at least 4 characters"'} autocomplete="new-password" />
+      </div>
+      <p style="font-size:12.5px;color:var(--text-dim);margin:14px 0 0">
+        Any active sessions for this account are signed out immediately.
+      </p>`,
+    footer: `
+      <button class="btn btn-ghost" data-close>Cancel</button>
+      <button class="btn btn-primary" id="rsGo">Reset</button>`
+  });
+  $('#rsGo').addEventListener('click', async () => {
+    const secret = $('#rsSecret').value;
+    if (isPin && !/^\d{4}$/.test(secret)) {
+      return toast('PIN must be exactly 4 digits', 'bad');
+    }
+    if (secret.length < 4) return toast('Secret must be at least 4 characters', 'bad');
+    try {
+      await api(`/api/manage/users/${id}/secret`, {
+        method: 'POST',
+        body: { secret }
+      });
+      toast('Secret reset', 'ok');
+      closeModal();
+    } catch (e) { toast(e.message, 'bad'); }
+  });
+}
+
+/* -------------------------------- menu ---------------------------------- */
+
+async function viewMenu(content) {
+  const premises = await api('/api/manage/premises');
+  const isAdmin = state.user.role === 'admin';
+
+  if (!state.menuPremisesId) {
+    state.menuPremisesId = isAdmin
+      ? (premises[0] ? premises[0].id : null)
+      : (state.user.premises_id || (premises[0] ? premises[0].id : null));
+  }
+  if (!state.menuPremisesId) {
+    content.innerHTML = '<div class="empty-state">Create a premises first.</div>';
+    return;
+  }
+
+  const rows = await api('/api/manage/menu?premises_id=' + state.menuPremisesId);
+  const byCat = {};
+  rows.forEach((r) => { (byCat[r.category] = byCat[r.category] || []).push(r); });
+
+  content.innerHTML = `
+    <div class="bo-toolbar">
+      ${isAdmin ? `<select class="select" id="menuPremises">
+        ${premises.map((p) => `<option value="${p.id}" ${p.id === state.menuPremisesId ? 'selected' : ''}>${esc(p.code)} · ${esc(p.name)}</option>`).join('')}
+      </select>` : `<span class="pill info">${esc(state.premises ? state.premises.name : '')}</span>`}
+      <span style="font-size:12px;color:var(--text-faint)">${rows.length} item(s)</span>
+      <div class="spacer"></div>
+      <button class="btn btn-primary btn-sm" id="newMenuItem">+ Add item</button>
+    </div>
+    ${rows.length ? Object.keys(byCat).map((cat) => `
+      <div class="panel">
+        <div class="panel-head"><h2>${esc(cat)}</h2><span class="ph-sub">${byCat[cat].length} item(s)</span></div>
+        <div class="panel-body tight">
+          <table class="data">
+            <thead><tr><th>Item</th><th class="num">Price</th><th>Status</th><th></th></tr></thead>
+            <tbody>${byCat[cat].map((m) => `
+              <tr>
+                <td style="font-weight:600">${esc(m.name)}</td>
+                <td class="num mono" style="color:var(--accent-soft)">${money(m.price)}</td>
+                <td><span class="pill ${m.active ? 'ok' : 'bad'}">${m.active ? 'on menu' : 'hidden'}</span></td>
+                <td style="white-space:nowrap">
+                  <button class="btn btn-ghost btn-sm" data-menu-edit="${m.id}">Edit</button>
+                  <button class="btn btn-ghost btn-sm" data-menu-toggle="${m.id}">${m.active ? 'Hide' : 'Show'}</button>
+                  <button class="btn btn-danger btn-sm" data-menu-del="${m.id}">Delete</button>
+                </td>
+              </tr>`).join('')}</tbody>
+          </table>
+        </div>
+      </div>`).join('') : `<div class="panel"><div class="empty-state">
+        <div class="es-icon">▤</div>
+        <div class="es-title">No menu items</div>
+        Add the first item so this till can start selling.
+      </div></div>`}`;
+
+  if (isAdmin) {
+    $('#menuPremises').addEventListener('change', (e) => {
+      state.menuPremisesId = Number(e.target.value);
+      renderBackoffice();
+    });
+  }
+  $('#newMenuItem').addEventListener('click', () => openMenuItemForm(null, rows));
+  $$('[data-menu-edit]', content).forEach((b) => b.addEventListener('click', () => {
+    const m = rows.find((x) => x.id === Number(b.dataset.menuEdit));
+    openMenuItemForm(m, rows);
+  }));
+  $$('[data-menu-toggle]', content).forEach((b) => b.addEventListener('click', async () => {
+    const m = rows.find((x) => x.id === Number(b.dataset.menuToggle));
+    try {
+      await api(`/api/manage/menu/${m.id}`, { method: 'PATCH', body: { active: !m.active } });
+      renderBackoffice();
+    } catch (e) { toast(e.message, 'bad'); }
+  }));
+  $$('[data-menu-del]', content).forEach((b) => b.addEventListener('click', async () => {
+    const m = rows.find((x) => x.id === Number(b.dataset.menuDel));
+    if (!confirm(`Delete "${m.name}" from the menu?`)) return;
+    try {
+      await api(`/api/manage/menu/${m.id}`, { method: 'DELETE' });
+      toast('Item removed', 'warn');
       renderBackoffice();
     } catch (e) { toast(e.message, 'bad'); }
   }));
 }
 
-async function viewStaff(content) {
-  const rows = await api('/api/backoffice/staff');
-  content.innerHTML = `
-    <div class="panel">
-      <div class="panel-head"><h2>Staff directory</h2><span class="ph-sub">${rows.length} accounts</span></div>
-      <div class="panel-body tight">
-        <table class="data">
-          <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Premises</th><th>Status</th></tr></thead>
-          <tbody>${rows.map((u) => `
-            <tr>
-              <td style="font-weight:600">${esc(u.full_name)}</td>
-              <td class="mono" style="font-size:12px;color:var(--text-dim)">${esc(u.username)}</td>
-              <td><span class="pill ${u.role === 'admin' ? 'warn' : u.role === 'manager' ? 'info' : ''}">${esc(u.role)}</span></td>
-              <td style="color:var(--text-dim)">${esc(u.premises || 'All premises')}</td>
-              <td><span class="pill ${u.active ? 'ok' : 'bad'}">${u.active ? 'active' : 'disabled'}</span></td>
-            </tr>`).join('')}</tbody>
-        </table>
+function openMenuItemForm(m, rows) {
+  const isEdit = !!m;
+  const cats = Array.from(new Set(rows.map((r) => r.category)));
+  const body = `
+    <div class="form-grid">
+      <div class="field span2">
+        <label>Item name</label>
+        <input class="input" id="miName" placeholder="e.g. 2 Piece Chicken & Chips" value="${isEdit ? esc(m.name) : ''}" />
+      </div>
+      <div class="field">
+        <label>Category</label>
+        <input class="input" id="miCat" list="miCats" placeholder="e.g. Chicken" value="${isEdit ? esc(m.category) : ''}" />
+        <datalist id="miCats">${cats.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+      </div>
+      <div class="field">
+        <label>Price</label>
+        <input class="input mono" id="miPrice" type="number" min="0" step="0.01" value="${isEdit ? Number(m.price).toFixed(2) : ''}" />
       </div>
     </div>`;
+  openModal({
+    title: isEdit ? 'Edit menu item' : 'Add menu item',
+    subtitle: isEdit ? m.name : 'Available at the till immediately',
+    body,
+    footer: `
+      <button class="btn btn-ghost" data-close>Cancel</button>
+      <button class="btn btn-primary" id="miSave">${isEdit ? 'Save' : 'Add item'}</button>`
+  });
+  $('#miSave').addEventListener('click', async () => {
+    try {
+      if (isEdit) {
+        await api(`/api/manage/menu/${m.id}`, {
+          method: 'PATCH',
+          body: { name: $('#miName').value, category: $('#miCat').value, price: Number($('#miPrice').value) }
+        });
+      } else {
+        await api('/api/manage/menu', {
+          method: 'POST',
+          body: {
+            premises_id: state.menuPremisesId,
+            name: $('#miName').value,
+            category: $('#miCat').value,
+            price: Number($('#miPrice').value)
+          }
+        });
+      }
+      toast('Menu saved', 'ok');
+      closeModal();
+      renderBackoffice();
+    } catch (e) { toast(e.message, 'bad'); }
+  });
 }
+
+/* ------------------------------- audit ---------------------------------- */
 
 async function viewAudit(content) {
   const rows = await api('/api/backoffice/audit');
@@ -1045,7 +1838,12 @@ async function logout() {
   state.user = null;
   state.cart.clear();
   state.shift = null;
+  state.pin = '';
+  state.selectedStaff = null;
+  state.selectedPremises = null;
+  state.menuPremisesId = null;
   if (startClock._t) clearInterval(startClock._t);
+  if (state.kitchenTimer) clearInterval(state.kitchenTimer);
   closeModal();
   await initLogin();
 }
@@ -1054,11 +1852,27 @@ async function boot() {
   buildKeypad();
   installSecretEntry();
 
+  $('#tillThemeSlot').innerHTML = themePickerHTML();
+  $('#kThemeSlot').innerHTML = themePickerHTML();
+  $('#boThemeSlot').innerHTML = themePickerHTML();
+  mountThemePickers();
+
+  $$('#loginTabs .login-tab').forEach((t) => t.addEventListener('click', () => setLoginMode(t.dataset.mode)));
+
   $('#backToPremises').addEventListener('click', () => setLoginStep('premises'));
-  $('#backToOperators').addEventListener('click', () => setLoginStep('operator'));
+  $('#backToStaff').addEventListener('click', () => setLoginStep('staff'));
+
   $('#tillLogout').addEventListener('click', logout);
+  $('#kLogout').addEventListener('click', logout);
   $('#boLogout').addEventListener('click', logout);
+
+  $('#tillAccount').addEventListener('click', openAccountModal);
+  $('#kAccount').addEventListener('click', openAccountModal);
+  $('#boAccount').addEventListener('click', openAccountModal);
+
   $('#shiftBtn').addEventListener('click', showShiftPanel);
+  $('#kRefresh').addEventListener('click', loadKitchen);
+
   $('#clearCart').addEventListener('click', () => {
     state.cart.clear(); state.discount = 0; $('#discountInput').value = '';
     renderMenu(); renderCart();
@@ -1069,6 +1883,7 @@ async function boot() {
     renderCart();
   });
   $('#payBtn').addEventListener('click', openPaymentModal);
+
   $('#boRefresh').addEventListener('click', renderBackoffice);
   $('#boDate').addEventListener('change', () => {
     state.boDate = $('#boDate').value;
@@ -1082,7 +1897,9 @@ async function boot() {
     const me = await api('/api/me');
     if (me.user) {
       state.user = me.user;
+      applyTheme(me.user.theme || 'midnight');
       if (me.user.role === 'operator') await enterTill();
+      else if (me.user.role === 'kitchen') await enterKitchen();
       else await enterBackoffice();
     } else {
       await initLogin();
@@ -1092,8 +1909,10 @@ async function boot() {
   }
 
   const bootEl = $('#boot');
-  bootEl.style.opacity = '0';
-  setTimeout(() => bootEl.remove(), 360);
+  if (bootEl) {
+    bootEl.style.opacity = '0';
+    setTimeout(() => bootEl.remove(), 360);
+  }
 }
 
 document.addEventListener('DOMContentLoaded', boot);

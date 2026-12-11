@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="midnight">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
@@ -12,7 +12,6 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="styles.css" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ff7a18'/%3E%3Ctext x='32' y='43' font-family='Arial' font-size='26' font-weight='bold' text-anchor='middle' fill='%231a1005'%3ETIL%3C/text%3E%3C/svg%3E" />
-<script src="https://sites.super.myninja.ai/_assets/ninja-daytona-script.js"></script>
 </head>
 <body>
 
@@ -55,19 +54,24 @@
   <main class="login-main">
     <div class="login-card">
 
+      <div class="login-tabs" id="loginTabs">
+        <button class="login-tab active" data-mode="operator">Till</button>
+        <button class="login-tab" data-mode="kitchen">Kitchen</button>
+      </div>
+
       <!-- Step 1: choose premises -->
       <div id="stepPremises">
         <h2 class="login-step-title">Select your premises</h2>
-        <p class="login-step-sub">Choose the store you are operating the till for.</p>
+        <p class="login-step-sub" id="premisesSub">Choose the store you are signing in to.</p>
         <div id="premisesGrid" class="premises-grid"></div>
         <div id="boHotspot" aria-hidden="true" title=""></div>
       </div>
 
-      <!-- Step 2: choose operator -->
-      <div id="stepOperator" class="hidden">
-        <h2 class="login-step-title">Who is on the till?</h2>
-        <p class="login-step-sub" id="operatorSub">Select your name to continue.</p>
-        <div id="operatorGrid" class="operator-grid"></div>
+      <!-- Step 2: choose staff member -->
+      <div id="stepStaff" class="hidden">
+        <h2 class="login-step-title" id="staffTitle">Who is on the till?</h2>
+        <p class="login-step-sub" id="staffSub">Select your name to continue.</p>
+        <div id="staffGrid" class="operator-grid"></div>
         <div style="margin-top:16px">
           <button class="link-btn" id="backToPremises">← Change premises</button>
         </div>
@@ -84,7 +88,7 @@
         <div class="keypad" id="keypad"></div>
         <div id="pinError" class="login-error hidden"></div>
         <div style="margin-top:16px">
-          <button class="link-btn" id="backToOperators">← Back</button>
+          <button class="link-btn" id="backToStaff">← Back</button>
         </div>
       </div>
 
@@ -143,6 +147,8 @@
         <div class="u-role" id="tillUserRole">operator</div>
       </div>
     </div>
+    <div id="tillThemeSlot"></div>
+    <button class="btn btn-ghost btn-sm" id="tillAccount">Account</button>
     <button class="btn btn-ghost btn-sm" id="shiftBtn">Shift</button>
     <button class="btn btn-ghost btn-sm" id="tillLogout">Sign out</button>
   </header>
@@ -177,6 +183,56 @@
 </section>
 
 <!-- ==================================================================
+     KITCHEN DISPLAY
+     ================================================================== -->
+<section id="kitchen" class="hidden">
+  <header class="topbar">
+    <div class="tb-brand">
+      <div class="tb-mark">TIL</div>
+      <div>
+        <div class="tb-title">Kitchen Display</div>
+        <div class="tb-sub">NK-Mods x Ntandomods</div>
+      </div>
+    </div>
+    <div class="tb-divider"></div>
+    <div class="tb-premises">
+      <span class="p-name" id="kPremisesName">—</span>
+      <span class="p-code" id="kPremisesCode">—</span>
+    </div>
+    <div class="tb-spacer"></div>
+    <div class="tb-clock mono" id="kClock">--:--:--</div>
+    <div class="tb-user">
+      <div class="u-avatar" id="kAvatar">—</div>
+      <div>
+        <div class="u-name" id="kUserName">—</div>
+        <div class="u-role" id="kUserRole">kitchen</div>
+      </div>
+    </div>
+    <div id="kThemeSlot"></div>
+    <button class="btn btn-ghost btn-sm" id="kRefresh">Refresh</button>
+    <button class="btn btn-ghost btn-sm" id="kAccount">Account</button>
+    <button class="btn btn-ghost btn-sm" id="kLogout">Sign out</button>
+  </header>
+
+  <div class="kitchen-body">
+    <div class="kitchen-cols">
+      <div class="kcol new">
+        <div class="kcol-head">New orders <span class="kc-count" id="kCountNew">0</span></div>
+        <div class="kcol-body" id="kColNew"></div>
+      </div>
+      <div class="kcol preparing">
+        <div class="kcol-head">Preparing <span class="kc-count" id="kCountPreparing">0</span></div>
+        <div class="kcol-body" id="kColPreparing"></div>
+      </div>
+      <div class="kcol ready">
+        <div class="kcol-head">Ready to serve <span class="kc-count" id="kCountReady">0</span></div>
+        <div class="kcol-body" id="kColReady"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ==================================================================
      BACK OFFICE
      ================================================================== -->
 <section id="backoffice" class="hidden">
@@ -185,7 +241,7 @@
       <div class="bm">TIL</div>
       <div>
         <div class="bt">Back Office</div>
-        <div class="bs">Group view</div>
+        <div class="bs" id="boScopeLabel">Group view</div>
       </div>
     </div>
     <button class="bo-nav-item active" data-view="dashboard"><span class="ni">◫</span> Dashboard</button>
@@ -193,10 +249,11 @@
     <button class="bo-nav-item" data-view="shifts"><span class="ni">◷</span> Shifts &amp; cash-up</button>
     <button class="bo-nav-item" data-view="premises"><span class="ni">⌂</span> Premises</button>
     <button class="bo-nav-item" data-view="staff"><span class="ni">☺</span> Staff</button>
+    <button class="bo-nav-item" data-view="menu"><span class="ni">▤</span> Menu</button>
     <button class="bo-nav-item" data-view="audit"><span class="ni">⚑</span> Audit trail</button>
     <div class="bo-side-foot">
       <div class="credit">
-        <strong>TIL</strong> v1.0<br />Built by NK-Mods x Ntandomods
+        <strong>TIL</strong> v2.0<br />Built by NK-Mods x Ntandomods
       </div>
       <button class="btn btn-ghost btn-sm btn-block" id="boLogout">Sign out</button>
     </div>
@@ -212,6 +269,8 @@
       <input class="input" id="boDate" type="date" style="width:auto;padding:8px 11px;font-size:13px" />
       <button class="btn btn-ghost btn-sm" id="boRefresh">Refresh</button>
       <button class="btn btn-ghost btn-sm" id="boExport">Export CSV</button>
+      <div id="boThemeSlot"></div>
+      <button class="btn btn-ghost btn-sm" id="boAccount">Account</button>
       <div class="tb-user">
         <div class="u-avatar" id="boAvatar">—</div>
         <div>
