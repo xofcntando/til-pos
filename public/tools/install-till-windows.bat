@@ -1,7 +1,7 @@
 @echo off
 REM Ntando Till - Windows till setup: desktop shortcut + auto-start, kiosk window.
 set "URL=%~1"
-if "%URL%"=="" set "URL=https://till.ntandomods.com"
+if "%URL%"=="" set "URL=https://ntills.camdvr.org"
 set "CHROME=%ProgramFiles%\Google\Chrome\Application\chrome.exe"
 if not exist "%CHROME%" set "CHROME=%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"
 if not exist "%CHROME%" set "CHROME=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
