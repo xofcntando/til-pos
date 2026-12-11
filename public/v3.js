@@ -1681,15 +1681,16 @@
       promo_code: v.promo ? v.promo.code : null,
       payments: state.v3.payments.map((p) => ({
         method: p.method, amount: Number(p.amount) || 0, reference: p.reference || null
-      }))
+      })),
+      // Idempotency key: replaying this sale (retry, timeout, offline sync) never double-books it.
+      client_id: window.TILOffline ? window.TILOffline.newId() : undefined
     };
     if (payload.discount < 0) payload.discount = 0;
 
     const btn = $('#confirmPay');
     btn.disabled = true;
     btn.textContent = 'Processing\u2026';
-    try {
-      const res = await api('/api/checkout', { method: 'POST', body: payload });
+    const resetAfterSale = () => {
       state.cart.clear();
       state.discount = 0;
       state.v3.customer = null;
@@ -1700,8 +1701,32 @@
       const ti = $('#tableInput'); if (ti) ti.value = '';
       renderMenu();
       renderCart();
+    };
+    try {
+      const res = await api('/api/checkout', { method: 'POST', body: payload });
+      resetAfterSale();
       showReceiptV3(res);
     } catch (e) {
+      // No connection: keep trading. The sale is queued on this device and synced later.
+      if (window.TILOffline && payload.client_id && window.TILOffline.isNetworkError(e)) {
+        try {
+          const snap = {
+            totals: t,
+            method: payload.payments.length > 1 ? 'split' : (payload.payments[0] ? payload.payments[0].method : 'cash'),
+            total: t.total,
+            items: Array.from(state.cart.values()).map((l) => ({
+              name: l.item.name, qty: l.qty, unit_price: l.item.price, line_total: r2(l.item.price * l.qty)
+            }))
+          };
+          const local = await window.TILOffline.queueSale(payload, snap);
+          resetAfterSale();
+          toast('No connection - sale saved on this till and will sync automatically', 'warn', 5000);
+          showReceiptV3(local);
+          return;
+        } catch (qe) {
+          toast('Offline and could not save the sale: ' + qe.message, 'bad', 6000);
+        }
+      }
       toast(e.message, 'bad', 4600);
       btn.disabled = false;
       btn.textContent = 'Complete sale';
@@ -1734,6 +1759,7 @@
         <span class="pill">${esc(String(o.order_type).replace(/_/g, ' '))}</span>
         ${o.table_no ? `<span class="pill">Table ${esc(o.table_no)}</span>` : ''}
         ${o.promo_code ? `<span class="pill ok">${esc(o.promo_code)}</span>` : ''}
+        ${res.offline ? '<span class="pill warn">Saved offline \u00b7 syncs automatically</span>' : ''}
         ${res.loyalty && res.loyalty.earned ? `<span class="pill warn">+${res.loyalty.earned} pts</span>` : ''}
       </div>
 

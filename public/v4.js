@@ -281,6 +281,7 @@
     const bg = style === 'bold' ? `background:${esc(b.color)};color:${esc(b.text_color)};` : `color:${esc(b.color)};`;
     const border = style === 'classic' ? `border-bottom:3px double ${esc(b.color)};` : '';
     return `<div class="brand-banner ${esc(style)}" style="${bg}${border}">
+      ${b.logo ? `<img class="bb-logo" src="${esc(b.logo)}" alt="" />` : ''}
       <div class="bb-name">${esc(b.name)}</div>${b.tagline ? `<div class="bb-tag">${esc(b.tagline)}</div>` : ''}</div>`;
   }
 
@@ -330,6 +331,34 @@
     }));
   }
 
+  /** Read an image file; shrink rasters to 256px so the data URI stays small. */
+  function fileToLogo(file) {
+    return new Promise((resolve, reject) => {
+      if (!/^image\/(png|jpeg|webp|svg\+xml)$/.test(file.type)) return reject(new Error('Use a PNG, JPEG, WebP or SVG image'));
+      const fr = new FileReader();
+      fr.onerror = () => reject(new Error('Could not read that file'));
+      fr.onload = () => {
+        const src = String(fr.result);
+        if (file.type === 'image/svg+xml') {
+          return src.length > 170000 ? reject(new Error('That SVG is too large (130 KB max)')) : resolve(src);
+        }
+        const img = new Image();
+        img.onerror = () => reject(new Error('That image could not be opened'));
+        img.onload = () => {
+          const k = Math.min(1, 256 / Math.max(img.width, img.height));
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(img.width * k));
+          c.height = Math.max(1, Math.round(img.height * k));
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          const out = c.toDataURL('image/png');
+          out.length > 170000 ? reject(new Error('That image is too detailed - try a simpler logo')) : resolve(out);
+        };
+        img.src = src;
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
   async function openBrandForm(b, done) {
     const verticals = await api('/api/verticals');
     const cur = b || { name: '', business_type: 'fastfood', color: '#ff7a18', tagline: '', receipt_style: 'bold', receipt_footer: '', active: 1 };
@@ -346,6 +375,11 @@
           <input class="input mono" id="bHex" maxlength="7" value="${esc(cur.color)}" /></div></div>
         <div class="field"><label>Receipt style</label><select class="input" id="bStyle">
           ${['bold', 'classic', 'minimal'].map((s) => `<option value="${s}" ${s === cur.receipt_style ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select></div>
+        <div class="field span2"><label>Brand logo (shown on receipts and as the till background)</label>
+          <div class="logo-pick"><div class="logo-prev" id="bLogoPrev"></div>
+            <input type="file" id="bLogoFile" accept="image/png,image/jpeg,image/webp,image/svg+xml" />
+            <button class="btn btn-ghost btn-sm" type="button" id="bLogoClear">Remove</button></div>
+          <div class="tile-hint">PNG, JPEG, WebP or SVG. Large images are shrunk automatically. Transparent PNG or SVG looks best.</div></div>
         <div class="field span2"><label>Tagline (under the name on receipts)</label>
           <input class="input" id="bTag" maxlength="80" value="${esc(cur.tagline || '')}" placeholder="Finger lickin' fresh" /></div>
         <div class="field span2"><label>Default receipt footer</label>
@@ -355,6 +389,20 @@
       </div>
       <div class="field" style="margin-top:14px"><label>Receipt preview</label><div id="bPrev" class="brand-prev"></div></div>`,
       footer: '<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="bSave">Save brand</button>'
+    });
+
+    let logo = cur.logo || null;          // null = unchanged-empty, '' = remove
+    let logoTouched = false;
+    const paintLogo = () => {
+      $('#bLogoPrev').innerHTML = logo ? `<img src="${esc(logo)}" alt="" />` : '<span class="tile-hint">No logo</span>';
+    };
+    paintLogo();
+    $('#bLogoClear').addEventListener('click', () => { logo = ''; logoTouched = true; paintLogo(); });
+    $('#bLogoFile').addEventListener('change', async (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      try { logo = await fileToLogo(f); logoTouched = true; paintLogo(); }
+      catch (e) { toast(e.message, 'bad', 4500); ev.target.value = ''; }
     });
 
     const live = () => {
@@ -375,6 +423,7 @@
         tagline: $('#bTag').value, receipt_style: $('#bStyle').value, receipt_footer: $('#bFoot').value
       };
       if (b) body.active = $('#bActive').value === '1';
+      if (logoTouched) body.logo = logo || '';
       try {
         const res = await api(b ? '/api/manage/brands/' + b.id : '/api/manage/brands', { method: b ? 'PATCH' : 'POST', body });
         toast(b ? 'Brand updated' : 'Brand created', 'ok');

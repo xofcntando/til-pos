@@ -261,7 +261,7 @@ app.post('/api/logout', (req, res) => {
 function brandTheme(premisesId) {
   const r = db.prepare(
     `SELECT p.brand AS premises_brand, b.id, b.name, b.color, b.tagline, b.receipt_style,
-            b.receipt_footer
+            b.receipt_footer, b.logo
      FROM premises p LEFT JOIN brands b ON b.id = p.brand_id WHERE p.id = ?`
   ).get(premisesId);
   if (!r) return null;
@@ -273,7 +273,8 @@ function brandTheme(premisesId) {
     text_color: contrastText(color),
     tagline: r.tagline || null,
     receipt_style: r.receipt_style || 'bold',
-    receipt_footer: r.receipt_footer || null
+    receipt_footer: r.receipt_footer || null,
+    logo: r.logo || null
   };
 }
 
@@ -1156,6 +1157,7 @@ app.get('/invoice/:token', (req, res) => {
   .brand-minimal .brandhead .bn { font-size: 15px; }
   .receipt h1 { font-size: 12px; font-weight: 600; }
   .toolbar button { flex:1; padding: 10px; border:0; border-radius: 8px; background:var(--bc, #111827); color:var(--bt, #fff); font-size: 13px; font-weight:600; cursor:pointer; }
+  .blogo { height:38px; max-width:140px; object-fit:contain; display:block; margin:0 auto 4px; }
   .toolbar button.alt { background:#e5e7eb; color:#111827; }
   @media print { .receipt.brand-bold { padding-top: 0; } .receipt.brand-bold .brandhead { margin-top: 0; } }
   @media print {
@@ -1171,6 +1173,7 @@ app.get('/invoice/:token', (req, res) => {
 </div>
 <div class="receipt brand-${bstyle}">
   <div class="brandhead">
+    <img class="blogo" src="${e(bc.logo || '/logo.svg')}" alt="" />
     <div class="bn">${e(bc.name || premises.brand)}</div>
     ${bc.tagline ? `<div class="bt">${e(bc.tagline)}</div>` : ''}
   </div>
@@ -1246,7 +1249,17 @@ require('./api4')(app, {
   db, requireAuth, requireBackOffice, requireAdmin, scopeOf, audit, fail, money, bizDate, nowISO
 });
 
+require('./api5')(app, {
+  db, requireBackOffice, scopeOf, audit, fail, money, bizDate, nowISO
+});
+
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// The service worker must always be revalidated so updates reach tills quickly.
+app.get('/sw.js', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.type('application/javascript').sendFile(path.join(PUBLIC_DIR, 'sw.js'));
+});
 app.use(express.static(PUBLIC_DIR, { extensions: ['html'] }));
 
 // Concealed back-office entry point (no visible link in the till UI)

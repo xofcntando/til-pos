@@ -251,4 +251,7 @@ require('./schema4').migrate(db, {
   nowISO
 });
 
+/* v4 -> v5 is additive: procurement, offline sync keys and brand logos. */
+require('./schema5').migrate(db);
+
 module.exports = { db, DB_PATH, MENU_TEMPLATES, BRANDS, SCHEMA_VERSION };
