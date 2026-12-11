@@ -396,6 +396,22 @@ tomorrow, a recipe book that turns sales into theoretical stock usage, an anomal
 watches for the classic theft and fraud patterns, and a tamper-evident audit trail that survives
 an argument with an auditor or a tax authority.
 
+![Intelligence](docs/v6/intelligence.png)
+
+*Intelligence — tomorrow's demand, store risk and the live floor.*
+
+![Recipes and variance](docs/v6/recipes.png)
+
+*Recipes & variance — bill of materials with food cost and margin.*
+
+![Devices](docs/v6/devices.png)
+
+*Devices — every till, board and back office that has checked in.*
+
+![Compliance](docs/v6/compliance.png)
+
+*Compliance — tamper-evident audit chain, fiscal numbering, pricing and outbox.*
+
 Everything here is additive. No existing table was dropped, no existing endpoint changed shape,
 and a v5 database upgrades in place on boot with `PRAGMA user_version` moving from 5 to 6. The
 front end is still a no-build vanilla SPA, and the hard premises isolation that v5 enforced is
