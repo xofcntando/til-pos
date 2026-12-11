@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<meta name="theme-color" content="#0b0e13" />
+<meta name="description" content="TIL — multi-premises till operator system for Chicken Inn, Chicken Slice, Pizza Inn, Creamy Inn and Baker's Inn." />
+<meta name="author" content="NK-Mods x Ntandomods" />
+<title>TIL · Till Operator System</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="styles.css" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ff7a18'/%3E%3Ctext x='32' y='43' font-family='Arial' font-size='26' font-weight='bold' text-anchor='middle' fill='%231a1005'%3ETIL%3C/text%3E%3C/svg%3E" />
+<script src="https://sites.super.myninja.ai/_assets/ninja-daytona-script.js"></script>
+</head>
+<body>
+
+<div id="boot"><div class="boot-mark">TIL</div></div>
+
+<!-- ==================================================================
+     LOGIN — the only screen an ordinary operator ever sees.
+     The back-office entry is concealed (see app.js: secret gestures).
+     ================================================================== -->
+<section id="login" class="hidden">
+  <aside class="login-aside">
+    <div class="brand-lockup">
+      <div class="brand-mark">TIL</div>
+      <div>
+        <div class="brand-name">TIL</div>
+        <div class="brand-sub">Till Operator System</div>
+      </div>
+    </div>
+
+    <div>
+      <h1 class="aside-headline">One till system.<br /><span>Every premises.</span></h1>
+      <p class="aside-copy">
+        Sign in to your till, open a shift, ring sales and close out with a
+        cash-up that reconciles to the cent — across the whole group.
+      </p>
+      <div class="brand-chips">
+        <span class="brand-chip">Chicken Inn</span>
+        <span class="brand-chip">Chicken Slice</span>
+        <span class="brand-chip">Pizza Inn</span>
+        <span class="brand-chip">Creamy Inn</span>
+        <span class="brand-chip">Baker's Inn</span>
+      </div>
+    </div>
+
+    <div class="aside-foot">
+      Built by <strong>NK-Mods x Ntandomods</strong> · Group Operations Platform
+    </div>
+  </aside>
+
+  <main class="login-main">
+    <div class="login-card">
+
+      <!-- Step 1: choose premises -->
+      <div id="stepPremises">
+        <h2 class="login-step-title">Select your premises</h2>
+        <p class="login-step-sub">Choose the store you are operating the till for.</p>
+        <div id="premisesGrid" class="premises-grid"></div>
+        <div id="boHotspot" aria-hidden="true" title=""></div>
+      </div>
+
+      <!-- Step 2: choose operator -->
+      <div id="stepOperator" class="hidden">
+        <h2 class="login-step-title">Who is on the till?</h2>
+        <p class="login-step-sub" id="operatorSub">Select your name to continue.</p>
+        <div id="operatorGrid" class="operator-grid"></div>
+        <div style="margin-top:16px">
+          <button class="link-btn" id="backToPremises">← Change premises</button>
+        </div>
+      </div>
+
+      <!-- Step 3: PIN -->
+      <div id="stepPin" class="hidden">
+        <h2 class="login-step-title" id="pinTitle">Enter your PIN</h2>
+        <p class="login-step-sub" id="pinSub">4-digit till PIN</p>
+        <div class="pin-dots" id="pinDots">
+          <div class="pin-dot"></div><div class="pin-dot"></div>
+          <div class="pin-dot"></div><div class="pin-dot"></div>
+        </div>
+        <div class="keypad" id="keypad"></div>
+        <div id="pinError" class="login-error hidden"></div>
+        <div style="margin-top:16px">
+          <button class="link-btn" id="backToOperators">← Back</button>
+        </div>
+      </div>
+
+    </div>
+  </main>
+</section>
+
+<!-- Concealed back-office sign-in (revealed by secret gesture) -->
+<div id="backofficeLogin" class="hidden">
+  <div class="bo-card">
+    <div class="bo-eyebrow">◈ Restricted · Group Access</div>
+    <h2>Back-office sign-in</h2>
+    <p class="bo-sub">Manager and administrator accounts only.</p>
+    <div class="field">
+      <label for="boUser">Username</label>
+      <input class="input" id="boUser" autocomplete="username" placeholder="e.g. manager" />
+    </div>
+    <div class="field">
+      <label for="boPass">Password</label>
+      <input class="input" id="boPass" type="password" autocomplete="current-password" placeholder="••••••••" />
+    </div>
+    <div id="boError" class="login-error hidden"></div>
+    <div style="display:flex;gap:10px;margin-top:20px">
+      <button class="btn btn-ghost" id="boCancel" style="flex:1">Cancel</button>
+      <button class="btn btn-primary" id="boSubmit" style="flex:1.4">Sign in</button>
+    </div>
+    <div style="margin-top:16px;text-align:center;font-size:11px;color:var(--text-faint)">
+      NK-Mods x Ntandomods · secured session
+    </div>
+  </div>
+</div>
+
+<!-- ==================================================================
+     TILL (operator)
+     ================================================================== -->
+<section id="till" class="hidden">
+  <header class="topbar">
+    <div class="tb-brand">
+      <div class="tb-mark">TIL</div>
+      <div>
+        <div class="tb-title">Till Operator</div>
+        <div class="tb-sub">NK-Mods x Ntandomods</div>
+      </div>
+    </div>
+    <div class="tb-divider"></div>
+    <div class="tb-premises">
+      <span class="p-name" id="tillPremisesName">—</span>
+      <span class="p-code" id="tillPremisesCode">—</span>
+    </div>
+    <div class="tb-spacer"></div>
+    <div class="tb-clock mono" id="tillClock">--:--:--</div>
+    <div class="tb-user">
+      <div class="u-avatar" id="tillAvatar">—</div>
+      <div>
+        <div class="u-name" id="tillUserName">—</div>
+        <div class="u-role" id="tillUserRole">operator</div>
+      </div>
+    </div>
+    <button class="btn btn-ghost btn-sm" id="shiftBtn">Shift</button>
+    <button class="btn btn-ghost btn-sm" id="tillLogout">Sign out</button>
+  </header>
+
+  <div class="till-body">
+    <div class="menu-pane">
+      <div class="cat-tabs" id="catTabs"></div>
+      <div class="menu-grid" id="menuGrid"></div>
+    </div>
+
+    <aside class="cart-pane">
+      <div class="cart-head">
+        <h3>Current order</h3>
+        <span class="ch-ref mono" id="cartRef">new sale</span>
+      </div>
+      <div class="cart-items" id="cartItems"></div>
+      <div class="cart-foot">
+        <div class="discount-row">
+          <input class="input" id="discountInput" type="number" min="0" step="0.5" placeholder="Discount" />
+          <button class="btn btn-ghost btn-sm" id="applyDiscount">Apply</button>
+        </div>
+        <div class="sum-row"><span>Subtotal</span><span class="mono" id="sumSubtotal">0.00</span></div>
+        <div class="sum-row"><span>Discount</span><span class="mono" id="sumDiscount">0.00</span></div>
+        <div class="sum-row total"><span>Total</span><span class="mono" id="sumTotal">0.00</span></div>
+        <div style="display:flex;gap:9px;margin-top:8px">
+          <button class="btn btn-ghost" id="clearCart" style="flex:1">Clear</button>
+          <button class="btn btn-primary" id="payBtn" style="flex:2">Charge</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- ==================================================================
+     BACK OFFICE
+     ================================================================== -->
+<section id="backoffice" class="hidden">
+  <nav class="bo-sidebar">
+    <div class="bo-side-brand">
+      <div class="bm">TIL</div>
+      <div>
+        <div class="bt">Back Office</div>
+        <div class="bs">Group view</div>
+      </div>
+    </div>
+    <button class="bo-nav-item active" data-view="dashboard"><span class="ni">◫</span> Dashboard</button>
+    <button class="bo-nav-item" data-view="orders"><span class="ni">≡</span> Sales</button>
+    <button class="bo-nav-item" data-view="shifts"><span class="ni">◷</span> Shifts &amp; cash-up</button>
+    <button class="bo-nav-item" data-view="premises"><span class="ni">⌂</span> Premises</button>
+    <button class="bo-nav-item" data-view="staff"><span class="ni">☺</span> Staff</button>
+    <button class="bo-nav-item" data-view="audit"><span class="ni">⚑</span> Audit trail</button>
+    <div class="bo-side-foot">
+      <div class="credit">
+        <strong>TIL</strong> v1.0<br />Built by NK-Mods x Ntandomods
+      </div>
+      <button class="btn btn-ghost btn-sm btn-block" id="boLogout">Sign out</button>
+    </div>
+  </nav>
+
+  <div class="bo-main">
+    <header class="bo-topbar">
+      <div>
+        <h1 id="boTitle">Dashboard</h1>
+        <div class="sub" id="boSubtitle">Group performance</div>
+      </div>
+      <div class="tb-spacer"></div>
+      <input class="input" id="boDate" type="date" style="width:auto;padding:8px 11px;font-size:13px" />
+      <button class="btn btn-ghost btn-sm" id="boRefresh">Refresh</button>
+      <button class="btn btn-ghost btn-sm" id="boExport">Export CSV</button>
+      <div class="tb-user">
+        <div class="u-avatar" id="boAvatar">—</div>
+        <div>
+          <div class="u-name" id="boUserName">—</div>
+          <div class="u-role" id="boUserRole">manager</div>
+        </div>
+      </div>
+    </header>
+    <div class="bo-content" id="boContent"></div>
+  </div>
+</section>
+
+<div id="modalRoot"></div>
+<div id="toastWrap"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

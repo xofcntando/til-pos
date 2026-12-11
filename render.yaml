@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: til-pos
+    runtime: node
+    plan: starter          # a persistent disk requires Starter or higher
+    region: frankfurt
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 20.11.1
+      - key: BIZ_TZ
+        value: Africa/Harare
+      - key: DB_PATH
+        value: /var/data/til.db
+    disk:
+      name: til-data
+      mountPath: /var/data
+      sizeGB: 1
