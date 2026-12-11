@@ -855,6 +855,7 @@
     try { const r = await api('/api/cash/denominations'); denoms = r.denominations || denoms; }
     catch (_) { /* fall back to the default ladder */ }
 
+    const mobileExp = (t.byMethod || []).filter((m) => m.method === 'mobile').reduce((a, m) => a + Number(m.amount), 0);
     openModal({
       title: 'Cash up shift #' + data.shift.id,
       subtitle: 'Count the drawer, then close the shift',
@@ -885,6 +886,8 @@
           <div class="field"><label>Variance</label>
             <input class="input" id="cuVariance" readonly value="0.00" /></div>
         </div>
+        ${mobileExp > 0 ? `<div class="field" style="margin-top:10px"><label>Mobile money received (EcoCash etc.) - expected ${cur(mobileExp)}</label>
+          <input class="input" id="cuMobile" type="number" min="0" step="0.01" value="${mobileExp.toFixed(2)}" /></div>` : ''}
         <div class="field" style="margin-top:10px"><label>Note (optional)</label>
           <input class="input" id="cuNote" placeholder="e.g. short 2.00 — customer walked off" /></div>
         <div class="tile-hint" style="margin-top:10px">
@@ -931,6 +934,7 @@
           body: {
             counted_cash: Number(countedEl.value) || 0,
             denominations: anyDenom ? denominations : null,
+            counted_mobile: $('#cuMobile') ? $('#cuMobile').value : undefined,
             note: $('#cuNote').value
           }
         });

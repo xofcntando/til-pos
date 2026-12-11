@@ -880,6 +880,16 @@ module.exports = function register(app, ctx) {
           expected_cash = ?, variance = ? WHERE id = ?`
       ).run(nowISO(), counted, t.expected, variance, shift.id);
     }
+    const cm = b.counted_mobile;
+    if (cm !== undefined && cm !== null && cm !== '') {
+      const mCounted = money(Math.max(0, Number(cm) || 0));
+      const mVar = money(mCounted - mix.mobile);
+      db.prepare('UPDATE shifts SET mobile_expected = ?, mobile_counted = ?, mobile_variance = ? WHERE id = ?')
+        .run(mix.mobile, mCounted, mVar, shift.id);
+      if (Math.abs(mVar) > 0.009) {
+        audit(req.user, 'MOBILE_VARIANCE', `mobile expected ${mix.mobile.toFixed(2)} counted ${mCounted.toFixed(2)}`, mVar, shift.premises_id);
+      }
+    }
 
     audit(req.user, 'CASH_UP',
       `${status} · expected ${t.expected.toFixed(2)} counted ${counted.toFixed(2)} variance ${variance.toFixed(2)}`,
