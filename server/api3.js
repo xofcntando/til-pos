@@ -724,6 +724,214 @@ module.exports = function register(app, ctx) {
   });
 
   /* ------------------------------------------------------------------ */
+  /* Cash-ups — the formal end-of-shift reconciliation                   */
+  /*                                                                     */
+  /* A cash-up freezes the shift's numbers: what the till expected in    */
+  /* the drawer, what the operator actually counted, and the variance.   */
+  /* Once written it is immutable — corrections are new cash-ups, not    */
+  /* edits, so the audit trail stays honest.                             */
+  /* ------------------------------------------------------------------ */
+
+  function methodTotals(shiftId) {
+    const rows = db.prepare(
+      `SELECT op.method, SUM(op.amount) AS amount
+       FROM order_payments op JOIN orders o ON o.id = op.order_id
+       WHERE o.shift_id = ? AND o.status != 'void' GROUP BY op.method`
+    ).all(shiftId);
+    const get = (m) => money(rows.filter((r) => r.method === m)
+      .reduce((s, r) => s + Number(r.amount), 0));
+    const cash = get('cash');
+    const card = get('card');
+    const mobile = money(get('mobile') + get('ecocash') + get('onemoney'));
+    const other = money(rows.filter((r) => !['cash', 'card', 'mobile', 'ecocash', 'onemoney']
+      .includes(r.method)).reduce((s, r) => s + Number(r.amount), 0));
+    return { cash, card, mobile, other };
+  }
+
+  /* Denominations are optional but they are what makes a cash-up       */
+  /* defensible — the operator counts notes, not a single number.       */
+  const DENOMS = [100, 50, 20, 10, 5, 2, 1, 0.5, 0.25, 0.1];
+
+  function denominationTotal(denoms) {
+    if (!denoms || typeof denoms !== 'object') return null;
+    let total = 0;
+    for (const d of DENOMS) {
+      const n = Number(denoms[String(d)]) || 0;
+      if (n > 0) total += d * n;
+    }
+    return money(total);
+  }
+
+  app.get('/api/cash/denominations', requireAuth, (req, res) => {
+    res.json({ denominations: DENOMS });
+  });
+
+  app.post('/api/cash/cashup', requireRole('operator', 'manager', 'admin'), (req, res) => {
+    const b = req.body || {};
+    const shiftId = b.shift_id ? Number(b.shift_id) : null;
+    let shift;
+    if (shiftId) {
+      shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(shiftId);
+      if (!shift) return fail(res, 404, 'Shift not found');
+      if (scopeOf(req.user) !== null && Number(shift.premises_id) !== Number(req.user.premises_id)) {
+        return fail(res, 403, 'That shift belongs to another premises');
+      }
+    } else {
+      shift = openShift(req.user);
+      if (!shift) return fail(res, 409, 'No open shift to cash up');
+    }
+
+    const already = db.prepare('SELECT id FROM cash_ups WHERE shift_id = ?').get(shift.id);
+    if (already) return fail(res, 409, 'This shift has already been cashed up');
+
+    const t = shiftTotals(shift);
+    const mix = methodTotals(shift.id);
+
+    /* Counted cash: either a single figure or a note-by-note count. */
+    const denomTotal = denominationTotal(b.denominations);
+    const counted = money(denomTotal !== null ? denomTotal : Number(b.counted_cash));
+    if (!(counted >= 0)) return fail(res, 400, 'Enter the cash you counted in the drawer');
+
+    const variance = money(counted - t.expected);
+    const status = Math.abs(variance) < 0.005 ? 'balanced' : (variance > 0 ? 'over' : 'short');
+
+    const info = db.prepare(
+      `INSERT INTO cash_ups (shift_id, premises_id, user_id, biz_date, opened_at, closed_at,
+        opening_float, gross, refunds, net, tax, service, discounts,
+        cash_sales, card_sales, mobile_sales, other_sales, cash_in, cash_out,
+        expected, counted, variance, order_count, average, denominations, note, status, at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      shift.id, shift.premises_id, req.user.id, shift.biz_date || bizDate(),
+      shift.opened_at, nowISO(),
+      Number(shift.opening_float) || 0,
+      t.gross, t.refunds, t.net, t.tax, t.service, t.discounts,
+      mix.cash, mix.card, mix.mobile, mix.other, t.cashIn, t.cashOut,
+      t.expected, counted, variance, t.orders, t.average,
+      b.denominations ? JSON.stringify(b.denominations) : null,
+      String(b.note || '').slice(0, 400) || null,
+      status, nowISO()
+    );
+
+    /* A cash-up closes the shift it belongs to. */
+    if (shift.status === 'open') {
+      db.prepare(
+        `UPDATE shifts SET status = 'closed', closed_at = ?, counted_cash = ?,
+          expected_cash = ?, variance = ? WHERE id = ?`
+      ).run(nowISO(), counted, t.expected, variance, shift.id);
+    }
+
+    audit(req.user, 'CASH_UP',
+      `${status} · expected ${t.expected.toFixed(2)} counted ${counted.toFixed(2)} variance ${variance.toFixed(2)}`,
+      variance, shift.premises_id);
+
+    res.json({
+      cashup: db.prepare('SELECT * FROM cash_ups WHERE id = ?').get(info.lastInsertRowid),
+      totals: t,
+      mix,
+      status
+    });
+  });
+
+  app.get('/api/cash/cashups', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const params = [];
+    let where = '1=1';
+    if (scope !== null) { where += ' AND c.premises_id = ?'; params.push(scope); }
+    if (req.query.from) { where += ' AND c.biz_date >= ?'; params.push(String(req.query.from)); }
+    if (req.query.to) { where += ' AND c.biz_date <= ?'; params.push(String(req.query.to)); }
+    if (req.query.status) { where += ' AND c.status = ?'; params.push(String(req.query.status)); }
+
+    const rows = db.prepare(
+      `SELECT c.*, p.name AS premises_name, p.code AS premises_code, u.full_name AS cashier
+       FROM cash_ups c
+       LEFT JOIN premises p ON p.id = c.premises_id
+       LEFT JOIN users u ON u.id = c.user_id
+       WHERE ${where} ORDER BY c.id DESC LIMIT ${limit}`
+    ).all(...params);
+
+    const totals = db.prepare(
+      `SELECT COUNT(*) AS n,
+              COALESCE(SUM(c.expected),0) AS expected,
+              COALESCE(SUM(c.counted),0)  AS counted,
+              COALESCE(SUM(c.variance),0) AS variance,
+              COALESCE(SUM(c.net),0)      AS net,
+              COALESCE(SUM(CASE WHEN c.status='short' THEN 1 ELSE 0 END),0) AS shorts,
+              COALESCE(SUM(CASE WHEN c.status='over'  THEN 1 ELSE 0 END),0) AS overs,
+              COALESCE(SUM(CASE WHEN c.status='balanced' THEN 1 ELSE 0 END),0) AS balanced
+       FROM cash_ups c WHERE ${where}`
+    ).get(...params);
+
+    res.json({ cashups: rows, totals, scope });
+  });
+
+  app.get('/api/cash/cashups/:id', requireBackOffice, (req, res) => {
+    const row = db.prepare(
+      `SELECT c.*, p.name AS premises_name, p.code AS premises_code, u.full_name AS cashier
+       FROM cash_ups c
+       LEFT JOIN premises p ON p.id = c.premises_id
+       LEFT JOIN users u ON u.id = c.user_id
+       WHERE c.id = ?`
+    ).get(Number(req.params.id));
+    if (!row) return fail(res, 404, 'Cash-up not found');
+    if (scopeOf(req.user) !== null && Number(row.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That cash-up belongs to another premises');
+    }
+    const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(row.shift_id);
+    const movements = shift
+      ? db.prepare('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id').all(shift.id) : [];
+    res.json({ cashup: row, shift, movements, totals: shift ? shiftTotals(shift) : null });
+  });
+
+  /* Open shifts that still need a cash-up — the manager's work queue. */
+  app.get('/api/cash/pending', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const params = [];
+    let where = "s.status = 'open'";
+    if (scope !== null) { where += ' AND s.premises_id = ?'; params.push(scope); }
+    const rows = db.prepare(
+      `SELECT s.*, p.name AS premises_name, p.code AS premises_code, u.full_name AS cashier,
+              (SELECT COUNT(*) FROM orders o WHERE o.shift_id = s.id AND o.status != 'void') AS order_count,
+              (SELECT COALESCE(SUM(o.total),0) FROM orders o WHERE o.shift_id = s.id AND o.status != 'void') AS gross
+       FROM shifts s
+       LEFT JOIN premises p ON p.id = s.premises_id
+       LEFT JOIN users u ON u.id = s.operator_id
+       WHERE ${where} ORDER BY s.id DESC`
+    ).all(...params);
+    res.json({ shifts: rows, scope });
+  });
+
+  /* Daily cash-up roll-up across premises — the "banking" view. */
+  app.get('/api/cash/daily', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const date = String(req.query.date || bizDate());
+    const params = [date];
+    let where = 'c.biz_date = ?';
+    if (scope !== null) { where += ' AND c.premises_id = ?'; params.push(scope); }
+    const rows = db.prepare(
+      `SELECT p.id AS premises_id, p.name AS premises_name, p.code AS premises_code,
+              COUNT(c.id) AS cashups,
+              COALESCE(SUM(c.net),0) AS net,
+              COALESCE(SUM(c.cash_sales),0) AS cash_sales,
+              COALESCE(SUM(c.card_sales),0) AS card_sales,
+              COALESCE(SUM(c.mobile_sales),0) AS mobile_sales,
+              COALESCE(SUM(c.expected),0) AS expected,
+              COALESCE(SUM(c.counted),0) AS counted,
+              COALESCE(SUM(c.variance),0) AS variance
+       FROM cash_ups c JOIN premises p ON p.id = c.premises_id
+       WHERE ${where} GROUP BY p.id ORDER BY p.name`
+    ).all(...params);
+    const total = rows.reduce((a, r) => ({
+      net: a.net + r.net, cash_sales: a.cash_sales + r.cash_sales,
+      card_sales: a.card_sales + r.card_sales, mobile_sales: a.mobile_sales + r.mobile_sales,
+      expected: a.expected + r.expected, counted: a.counted + r.counted,
+      variance: a.variance + r.variance, cashups: a.cashups + r.cashups
+    }), { net: 0, cash_sales: 0, card_sales: 0, mobile_sales: 0, expected: 0, counted: 0, variance: 0, cashups: 0 });
+    res.json({ date, rows, total, scope });
+  });
+
+  /* ------------------------------------------------------------------ */
   /* Time clock                                                          */
   /* ------------------------------------------------------------------ */
 

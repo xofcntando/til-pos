@@ -242,5 +242,6 @@ seed();
 
 /* v2 -> v3 is additive: new columns and new tables, nothing dropped. */
 require('./schema3').migrate(db);
+require('./schema3').ensure(db);
 
 module.exports = { db, DB_PATH, MENU_TEMPLATES, BRANDS, SCHEMA_VERSION };

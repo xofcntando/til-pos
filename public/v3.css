@@ -387,3 +387,21 @@ table.dt td.strong { color: var(--text); font-weight: 700; }
   .order-ctx { grid-template-columns: 1fr; }
   .split-row { grid-template-columns: 1fr 1fr; }
 }
+
+/* ------------------------------------------------------------------ */
+/* Status tags (cash-ups, refunds, stock states)                       */
+/* ------------------------------------------------------------------ */
+.tag {
+  display: inline-block; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; letter-spacing: .02em;
+  text-transform: capitalize; border: 1px solid transparent;
+}
+.tag-ok   { background: rgba(34,197,94,.14);  color: var(--ok, #22c55e);  border-color: rgba(34,197,94,.3); }
+.tag-warn { background: rgba(245,158,11,.14); color: var(--warn, #f59e0b); border-color: rgba(245,158,11,.3); }
+.tag-bad  { background: rgba(239,68,68,.14);  color: var(--bad, #ef4444);  border-color: rgba(239,68,68,.3); }
+.tag-info { background: rgba(56,189,248,.14); color: var(--info, #38bdf8); border-color: rgba(56,189,248,.3); }
+
+@media print {
+  .bo-side, .bo-topbar, .chip-row, .live-bar { display: none !important; }
+  .bo-main { margin: 0 !important; }
+}

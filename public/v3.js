@@ -572,14 +572,27 @@
   /* ------------------------------------------------------------------ */
 
   async function viewCash(content) {
+    let tab = content.dataset.cashTab || 'live';
+
+    const tabs = `
+      <div class="chip-row" style="margin-bottom:14px">
+        <button class="chip ${tab === 'live' ? 'active' : ''}" data-ctab="live">Live shift</button>
+        <button class="chip ${tab === 'cashups' ? 'active' : ''}" data-ctab="cashups">Cash-ups</button>
+        <button class="chip ${tab === 'banking' ? 'active' : ''}" data-ctab="banking">Daily banking</button>
+      </div>`;
+
+    if (tab === 'cashups') return renderCashupHistory(content, tabs);
+    if (tab === 'banking') return renderDailyBanking(content, tabs);
+
     const data = await api('/api/cash/current');
     if (!data.shift) {
-      content.innerHTML = emptyBox('No open shift',
+      content.innerHTML = tabs + emptyBox('No open shift',
         'Cash control follows the operator shift. Open a shift at the till first.');
+      wireCashTabs(content);
       return;
     }
     const t = data.totals;
-    content.innerHTML = `
+    content.innerHTML = tabs + `
       <div class="live-bar">
         <span class="live-dot"></span>
         <span class="live-text">Shift <strong>#${data.shift.id}</strong> \u00b7 opened
@@ -587,7 +600,8 @@
         <span class="live-spacer"></span>
         <button class="btn btn-ghost btn-sm" id="cashIn">Cash in</button>
         <button class="btn btn-ghost btn-sm" id="cashOut">Cash out</button>
-        <button class="btn btn-primary btn-sm" id="xReport">X-report</button>
+        <button class="btn btn-ghost btn-sm" id="xReport">X-report</button>
+        <button class="btn btn-primary btn-sm" id="doCashup">Cash up</button>
       </div>
 
       <div class="tile-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr))">
@@ -641,11 +655,292 @@
       </table></div>
     `;
 
+    wireCashTabs(content);
     $('#cashIn').addEventListener('click', () => openCashMove('in', content));
     $('#cashOut').addEventListener('click', () => openCashMove('out', content));
     $('#xReport').addEventListener('click', async () => {
       const r = await api('/api/cash/x-report');
       openReportModal('X-report (mid-shift)', r);
+    });
+    $('#doCashup').addEventListener('click', () => openCashUp(content, data));
+  }
+
+  function wireCashTabs(content) {
+    content.querySelectorAll('[data-ctab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        content.dataset.cashTab = b.dataset.ctab;
+        viewCash(content);
+      });
+    });
+  }
+
+  /* ------------------------- cash-up history ------------------------ */
+
+  async function renderCashupHistory(content, tabs) {
+    let d;
+    try { d = await api('/api/cash/cashups?limit=100'); }
+    catch (e) {
+      content.innerHTML = tabs + emptyBox('Cash-ups are a back-office view',
+        'Sign in to the back office to review reconciled shifts.');
+      wireCashTabs(content);
+      return;
+    }
+    const t = d.totals;
+    const rows = d.cashups || [];
+
+    content.innerHTML = tabs + `
+      <div class="tile-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr))">
+        ${tileHTML({ key: 'gross', label: 'Cash-ups', icon: '\ud83e\uddfe', accent: 'brand',
+          display: String(t.n), hint: `${t.balanced} balanced`, spark: [] })}
+        ${tileHTML({ key: 'gross', label: 'Expected', icon: '\ud83d\udcb5', accent: 'info',
+          display: Number(t.expected).toFixed(2), hint: 'across all', spark: [] })}
+        ${tileHTML({ key: 'gross', label: 'Counted', icon: '\u2705', accent: 'ok',
+          display: Number(t.counted).toFixed(2), hint: 'in the drawer', spark: [] })}
+        ${tileHTML({ key: 'gross', label: 'Net variance', icon: '\u26a0\ufe0f',
+          accent: Math.abs(Number(t.variance)) < 0.005 ? 'ok' : (Number(t.variance) < 0 ? 'bad' : 'warn'),
+          display: (Number(t.variance) >= 0 ? '+' : '') + Number(t.variance).toFixed(2),
+          hint: `${t.shorts} short \u00b7 ${t.overs} over`, spark: [] })}
+      </div>
+
+      ${secHead('Reconciled shifts', rows.length ? `${rows.length} records` : '')}
+      <div class="table-wrap"><table class="dt">
+        <thead><tr>
+          <th>Date</th><th>Premises</th><th>Cashier</th><th class="num">Net</th>
+          <th class="num">Expected</th><th class="num">Counted</th><th class="num">Variance</th>
+          <th>Status</th><th></th>
+        </tr></thead>
+        <tbody>${rows.map((c) => {
+          const v = Number(c.variance);
+          const cls = c.status === 'balanced' ? 'ok' : (c.status === 'short' ? 'bad' : 'warn');
+          return `<tr>
+            <td class="mono-s">${esc(c.biz_date)}</td>
+            <td>${esc(c.premises_code || c.premises_name || '\u2014')}</td>
+            <td>${esc(c.cashier || '\u2014')}</td>
+            <td class="num">${cur(c.net)}</td>
+            <td class="num">${cur(c.expected)}</td>
+            <td class="num">${cur(c.counted)}</td>
+            <td class="num" style="color:var(--${cls === 'ok' ? 'ok' : (cls === 'bad' ? 'bad' : 'warn')})">
+              ${v >= 0 ? '+' : ''}${v.toFixed(2)}</td>
+            <td><span class="tag tag-${cls}">${esc(c.status)}</span></td>
+            <td><button class="btn btn-ghost btn-sm" data-cu="${c.id}">View</button></td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="9" class="tile-hint">No cash-ups yet. Cash up a shift from the Live shift tab.</td></tr>'}</tbody>
+      </table></div>
+    `;
+
+    wireCashTabs(content);
+    content.querySelectorAll('[data-cu]').forEach((b) => {
+      b.addEventListener('click', () => openCashupDetail(Number(b.dataset.cu)));
+    });
+  }
+
+  async function openCashupDetail(id) {
+    let d;
+    try { d = await api('/api/cash/cashups/' + id); }
+    catch (e) { return toast(e.message, 'bad', 4200); }
+    const c = d.cashup;
+    const v = Number(c.variance);
+    const denoms = c.denominations ? JSON.parse(c.denominations) : null;
+    openModal({
+      title: 'Cash-up #' + c.id,
+      subtitle: `${c.premises_name || ''} \u00b7 ${c.biz_date} \u00b7 ${c.cashier || ''}`,
+      wide: true,
+      body: `
+        <div class="form-grid" style="margin-bottom:12px">
+          <div class="field"><label>Opening float</label><div class="kv"><span class="v">${cur(c.opening_float)}</span></div></div>
+          <div class="field"><label>Gross</label><div class="kv"><span class="v">${cur(c.gross)}</span></div></div>
+          <div class="field"><label>Refunds</label><div class="kv"><span class="v">${cur(c.refunds)}</span></div></div>
+          <div class="field"><label>Net</label><div class="kv"><span class="v">${cur(c.net)}</span></div></div>
+          <div class="field"><label>Tax</label><div class="kv"><span class="v">${cur(c.tax)}</span></div></div>
+          <div class="field"><label>Service</label><div class="kv"><span class="v">${cur(c.service)}</span></div></div>
+          <div class="field"><label>Orders</label><div class="kv"><span class="v">${c.order_count}</span></div></div>
+          <div class="field"><label>Average</label><div class="kv"><span class="v">${cur(c.average)}</span></div></div>
+        </div>
+        <div class="table-wrap" style="margin-bottom:12px"><table class="dt">
+          <thead><tr><th>Tender</th><th class="num">Amount</th></tr></thead>
+          <tbody>
+            <tr><td>Cash</td><td class="num">${cur(c.cash_sales)}</td></tr>
+            <tr><td>Card</td><td class="num">${cur(c.card_sales)}</td></tr>
+            <tr><td>Mobile</td><td class="num">${cur(c.mobile_sales)}</td></tr>
+            <tr><td>Other</td><td class="num">${cur(c.other_sales)}</td></tr>
+            <tr><td>Cash in</td><td class="num">${cur(c.cash_in)}</td></tr>
+            <tr><td>Cash out / pickups</td><td class="num">\u2212${cur(c.cash_out)}</td></tr>
+          </tbody>
+        </table></div>
+        <div class="table-wrap" style="margin-bottom:12px"><table class="dt">
+          <thead><tr><th>Reconciliation</th><th class="num">Amount</th></tr></thead>
+          <tbody>
+            <tr><td>Expected in drawer</td><td class="num">${cur(c.expected)}</td></tr>
+            <tr><td>Counted</td><td class="num">${cur(c.counted)}</td></tr>
+            <tr><td><strong>Variance</strong></td><td class="num"><strong>${v >= 0 ? '+' : ''}${v.toFixed(2)}</strong></td></tr>
+          </tbody>
+        </table></div>
+        ${denoms ? `<div style="font-size:12px;color:var(--muted);margin-bottom:10px">
+          Counted by denomination: ${Object.entries(denoms).filter(([, n]) => Number(n) > 0)
+            .map(([d, n]) => `${n} \u00d7 ${cur(Number(d))}`).join(' \u00b7 ') || '\u2014'}</div>` : ''}
+        ${c.note ? `<div style="font-size:12px;color:var(--muted);margin-bottom:10px">Note: ${esc(c.note)}</div>` : ''}
+        ${d.movements && d.movements.length ? `
+          <div class="table-wrap"><table class="dt">
+            <thead><tr><th>When</th><th>Type</th><th class="num">Amount</th><th>Reason</th></tr></thead>
+            <tbody>${d.movements.map((m) => `<tr>
+              <td class="mono-s">${new Date(m.at).toLocaleString('en-GB')}</td>
+              <td style="text-transform:capitalize">${esc(m.kind)}</td>
+              <td class="num">${cur(m.amount)}</td><td>${esc(m.reason || '\u2014')}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : ''}
+      `,
+      footer: `<button class="btn btn-ghost" id="cuPrint">Print</button>
+               <button class="btn btn-primary" data-close>Done</button>`
+    });
+    const pb = $('#cuPrint');
+    if (pb) pb.addEventListener('click', () => window.print());
+  }
+
+  /* ------------------------- daily banking -------------------------- */
+
+  async function renderDailyBanking(content, tabs) {
+    const date = state.boDate || new Date().toISOString().slice(0, 10);
+    let d;
+    try { d = await api('/api/cash/daily?date=' + encodeURIComponent(date)); }
+    catch (e) {
+      content.innerHTML = tabs + emptyBox('Banking is a back-office view',
+        'Sign in to the back office to see the daily roll-up.');
+      wireCashTabs(content);
+      return;
+    }
+    const t = d.total;
+    const v = Number(t.variance);
+
+    content.innerHTML = tabs + `
+      <div class="live-bar">
+        <span class="live-dot"></span>
+        <span class="live-text">Banking day <strong>${esc(d.date)}</strong> \u00b7 ${d.rows.length} premises cashed up</span>
+      </div>
+      <div class="tile-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr))">
+        ${tileHTML({ key: 'gross', label: 'Net banked', icon: '\ud83c\udfe6', accent: 'brand',
+          display: Number(t.net).toFixed(2), hint: `${t.cashups} cash-ups`, spark: [] })}
+        ${tileHTML({ key: 'gross', label: 'Cash', icon: '\ud83d\udcb5', accent: 'ok',
+          display: Number(t.cash_sales).toFixed(2), hint: 'to bank', spark: [] })}
+        ${tileHTML({ key: 'gross', label: 'Card + mobile', icon: '\ud83d\udcb3', accent: 'info',
+          display: (Number(t.card_sales) + Number(t.mobile_sales)).toFixed(2), hint: 'electronic', spark: [] })}
+        ${tileHTML({ key: 'gross', label: 'Variance', icon: '\u26a0\ufe0f',
+          accent: Math.abs(v) < 0.005 ? 'ok' : (v < 0 ? 'bad' : 'warn'),
+          display: (v >= 0 ? '+' : '') + v.toFixed(2), hint: 'counted vs expected', spark: [] })}
+      </div>
+      <div class="table-wrap"><table class="dt">
+        <thead><tr><th>Premises</th><th class="num">Cash-ups</th><th class="num">Net</th>
+          <th class="num">Cash</th><th class="num">Card</th><th class="num">Mobile</th>
+          <th class="num">Expected</th><th class="num">Counted</th><th class="num">Variance</th></tr></thead>
+        <tbody>${d.rows.map((r) => `<tr>
+          <td>${esc(r.premises_name)}</td>
+          <td class="num">${r.cashups}</td>
+          <td class="num">${cur(r.net)}</td>
+          <td class="num">${cur(r.cash_sales)}</td>
+          <td class="num">${cur(r.card_sales)}</td>
+          <td class="num">${cur(r.mobile_sales)}</td>
+          <td class="num">${cur(r.expected)}</td>
+          <td class="num">${cur(r.counted)}</td>
+          <td class="num">${Number(r.variance) >= 0 ? '+' : ''}${Number(r.variance).toFixed(2)}</td>
+        </tr>`).join('') || '<tr><td colspan="9" class="tile-hint">Nothing cashed up on this day.</td></tr>'}</tbody>
+      </table></div>
+    `;
+    wireCashTabs(content);
+  }
+
+  /* --------------------------- cash-up form ------------------------- */
+
+  async function openCashUp(content, data) {
+    const t = data.totals;
+    let denoms = [100, 50, 20, 10, 5, 2, 1, 0.5, 0.25, 0.1];
+    try { const r = await api('/api/cash/denominations'); denoms = r.denominations || denoms; }
+    catch (_) { /* fall back to the default ladder */ }
+
+    openModal({
+      title: 'Cash up shift #' + data.shift.id,
+      subtitle: 'Count the drawer, then close the shift',
+      wide: true,
+      body: `
+        <div class="table-wrap" style="padding:14px 16px;margin-bottom:14px">
+          <div class="kv"><span class="k">Opening float</span><span class="v">${cur(data.shift.opening_float)}</span></div>
+          <div class="kv"><span class="k">Cash sales</span><span class="v">${cur(t.cashSales)}</span></div>
+          <div class="kv"><span class="k">Cash in</span><span class="v">${cur(t.cashIn)}</span></div>
+          <div class="kv"><span class="k">Cash out / pickups</span><span class="v">\u2212${cur(t.cashOut)}</span></div>
+          <div class="kv"><span class="k">Refunds</span><span class="v">\u2212${cur(t.refunds)}</span></div>
+          <div class="kv" style="border-top:1px solid var(--line);margin-top:6px;padding-top:9px">
+            <span class="k" style="color:var(--text)"><strong>Expected in drawer</strong></span>
+            <span class="v" style="color:var(--accent-soft)"><strong>${cur(t.expected)}</strong></span></div>
+        </div>
+
+        <div class="sec-head" style="margin:0 0 8px"><h3 style="font-size:13px">Count the notes and coins</h3></div>
+        <div class="form-grid" id="denomGrid">
+          ${denoms.map((d) => `<div class="field">
+            <label>${cur(d)}</label>
+            <input class="input denom" data-d="${d}" type="number" min="0" step="1" placeholder="0" />
+          </div>`).join('')}
+        </div>
+
+        <div class="form-grid" style="margin-top:12px">
+          <div class="field"><label>Counted total (auto)</label>
+            <input class="input" id="cuCounted" type="number" min="0" step="0.01" placeholder="0.00" /></div>
+          <div class="field"><label>Variance</label>
+            <input class="input" id="cuVariance" readonly value="0.00" /></div>
+        </div>
+        <div class="field" style="margin-top:10px"><label>Note (optional)</label>
+          <input class="input" id="cuNote" placeholder="e.g. short 2.00 — customer walked off" /></div>
+        <div class="tile-hint" style="margin-top:10px">
+          Cashing up closes the shift and freezes these numbers. It cannot be edited afterwards.
+        </div>
+      `,
+      footer: `<button class="btn btn-ghost" data-close>Cancel</button>
+               <button class="btn btn-primary" id="cuSave">Cash up & close shift</button>`
+    });
+
+    const expected = Number(t.expected);
+    const countedEl = $('#cuCounted');
+    const varEl = $('#cuVariance');
+
+    const recompute = () => {
+      const c = Number(countedEl.value) || 0;
+      const v = c - expected;
+      varEl.value = (v >= 0 ? '+' : '') + v.toFixed(2);
+      varEl.style.color = Math.abs(v) < 0.005 ? 'var(--ok)'
+        : (v < 0 ? 'var(--bad)' : 'var(--warn)');
+    };
+
+    const denomInputs = Array.from(document.querySelectorAll('.denom'));
+    denomInputs.forEach((inp) => {
+      inp.addEventListener('input', () => {
+        let total = 0;
+        denomInputs.forEach((i) => { total += (Number(i.dataset.d) || 0) * (Number(i.value) || 0); });
+        if (total > 0) countedEl.value = total.toFixed(2);
+        recompute();
+      });
+    });
+    countedEl.addEventListener('input', recompute);
+
+    $('#cuSave').addEventListener('click', async () => {
+      const denominations = {};
+      let anyDenom = false;
+      denomInputs.forEach((i) => {
+        const n = Number(i.value) || 0;
+        if (n > 0) { denominations[i.dataset.d] = n; anyDenom = true; }
+      });
+      try {
+        const r = await api('/api/cash/cashup', {
+          method: 'POST',
+          body: {
+            counted_cash: Number(countedEl.value) || 0,
+            denominations: anyDenom ? denominations : null,
+            note: $('#cuNote').value
+          }
+        });
+        closeModal();
+        const v = Number(r.cashup.variance);
+        toast(`Cashed up \u00b7 ${r.status} ${v >= 0 ? '+' : ''}${v.toFixed(2)}`,
+          r.status === 'balanced' ? 'ok' : 'warn', 5000);
+        content.dataset.cashTab = 'cashups';
+        viewCash(content);
+      } catch (e) { toast(e.message, 'bad', 4500); }
     });
   }
 

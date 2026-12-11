@@ -200,4 +200,50 @@ function migrate(db) {
   return true;
 }
 
-module.exports = { migrate };
+/* ------------------------------------------------------------------ */
+/* ensure() — idempotent, runs on every boot.                          */
+/*                                                                     */
+/* migrate() is one-shot (guarded by user_version). Anything added to   */
+/* the schema after v3 shipped must live here instead, so existing      */
+/* databases pick it up without a version bump.                        */
+/* ------------------------------------------------------------------ */
+
+function ensure(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cash_ups (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      shift_id      INTEGER REFERENCES shifts(id),
+      premises_id   INTEGER NOT NULL REFERENCES premises(id),
+      user_id       INTEGER,
+      biz_date      TEXT NOT NULL,
+      opened_at     TEXT,
+      closed_at     TEXT,
+      opening_float REAL NOT NULL DEFAULT 0,
+      gross         REAL NOT NULL DEFAULT 0,
+      refunds       REAL NOT NULL DEFAULT 0,
+      net           REAL NOT NULL DEFAULT 0,
+      tax           REAL NOT NULL DEFAULT 0,
+      service       REAL NOT NULL DEFAULT 0,
+      discounts     REAL NOT NULL DEFAULT 0,
+      cash_sales    REAL NOT NULL DEFAULT 0,
+      card_sales    REAL NOT NULL DEFAULT 0,
+      mobile_sales  REAL NOT NULL DEFAULT 0,
+      other_sales   REAL NOT NULL DEFAULT 0,
+      cash_in       REAL NOT NULL DEFAULT 0,
+      cash_out      REAL NOT NULL DEFAULT 0,
+      expected      REAL NOT NULL DEFAULT 0,
+      counted       REAL NOT NULL DEFAULT 0,
+      variance      REAL NOT NULL DEFAULT 0,
+      order_count   INTEGER NOT NULL DEFAULT 0,
+      average       REAL NOT NULL DEFAULT 0,
+      denominations TEXT,
+      note          TEXT,
+      status        TEXT NOT NULL DEFAULT 'balanced',
+      at            TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cashups_premises ON cash_ups(premises_id, biz_date);
+    CREATE INDEX IF NOT EXISTS idx_cashups_shift ON cash_ups(shift_id);
+  `);
+}
+
+module.exports = { migrate, ensure };
