@@ -1,0 +1,52 @@
+/* TIL v4 - brands, turnover, expenses. Built by NK-Mods x Ntandomods */
+
+.brand-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; vertical-align:middle; }
+
+.v4-bar { display:flex; align-items:center; gap:9px; flex-wrap:wrap; margin-bottom:16px; }
+.v4-in { width:auto; padding:8px 11px; font-size:13px; max-width:230px; }
+.seg { display:inline-flex; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--panel); }
+.seg button { background:transparent; border:0; color:var(--text-dim); padding:8px 13px; font-size:12.5px; font-weight:600; cursor:pointer; }
+.seg button + button { border-left:1px solid var(--line); }
+.seg button.on { background:var(--brand); color:#fff; }
+
+.v4-headline { display:flex; justify-content:space-between; gap:24px; align-items:flex-end; flex-wrap:wrap;
+  padding:20px 22px; border:1px solid var(--line); border-radius:16px; background:var(--panel); margin-bottom:16px; }
+.v4-eyebrow { font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--text-faint); font-weight:700; }
+.v4-big { font-size:clamp(32px, 5vw, 52px); font-weight:800; letter-spacing:-.02em; line-height:1.1; margin:4px 0 6px; }
+.v4-target { min-width:240px; flex:0 1 340px; }
+.v4-target .meter { margin:8px 0 6px; }
+.v4-two { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+@media (max-width: 860px) { .v4-two { grid-template-columns:1fr; } }
+.mix-row { margin-bottom:12px; }
+.mix-top { display:flex; justify-content:space-between; font-size:13px; margin-bottom:5px; }
+
+.v4-bars { min-height:150px; }
+.v4-bars.dense .bar-col span { font-size:8px; }
+
+.delta.up { color:var(--ok); } .delta.down { color:var(--bad); }
+.input.sm { padding:6px 8px; font-size:12.5px; min-width:80px; }
+.input.sm.num { text-align:right; max-width:96px; }
+
+/* Brand cards */
+.brand-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:16px; }
+.brand-card { border:1px solid var(--line); border-radius:16px; overflow:hidden; background:var(--panel); }
+.brand-card.off { opacity:.6; }
+.bc-head { padding:22px 18px 18px; }
+.bc-name { font-size:20px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; line-height:1.15; }
+.bc-tag { font-size:12px; opacity:.85; margin-top:3px; min-height:15px; }
+.bc-body { padding:14px 16px 16px; display:flex; flex-direction:column; gap:10px; }
+.bc-meta { display:flex; gap:6px; flex-wrap:wrap; }
+.bc-actions { display:flex; gap:6px; flex-wrap:wrap; }
+
+/* Brand banner on the till receipt + live preview (mirrors the printed invoice) */
+.brand-banner { text-align:center; padding:14px 12px; border-radius:12px; margin-bottom:14px; }
+.brand-banner.classic { border-radius:0; background:transparent; }
+.brand-banner.minimal { padding:6px 12px; background:transparent; }
+.bb-name { font-size:19px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; line-height:1.15; }
+.brand-banner.minimal .bb-name { font-size:15px; }
+.bb-tag { font-size:11px; margin-top:3px; letter-spacing:.04em; opacity:.9; }
+.brand-prev { max-width:300px; border:1px dashed var(--line); border-radius:12px; padding:14px; background:#fff; }
+.brand-prev .brand-banner { margin-bottom:0; }
+
+.bo-nav-item.admin-only { }
+.bo-side-foot .btn + .btn { margin-top:8px; }

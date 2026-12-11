@@ -71,7 +71,23 @@ function money(n) {
   return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 }
 
+/** Readable text colour (#fff or #111) for a given #rrggbb background. */
+function contrastText(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return '#ffffff';
+  const n = parseInt(m[1], 16);
+  const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  return L > 0.4 ? '#111111' : '#ffffff';
+}
+
+function cleanColor(v, fallback = '#ff7a18') {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(v || '').trim());
+  return m ? '#' + m[1].toLowerCase() : fallback;
+}
+
 module.exports = {
+  contrastText, cleanColor,
   TZ, nowISO, bizDate, bizHour, bizClock,
   makeSalt, hashSecret, verifySecret, uid, parseCookies, money
 };

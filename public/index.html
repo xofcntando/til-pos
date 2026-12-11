@@ -12,6 +12,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="styles.css" />
 <link rel="stylesheet" href="v3.css" />
+<link rel="stylesheet" href="v4.css" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ff7a18'/%3E%3Ctext x='32' y='43' font-family='Arial' font-size='26' font-weight='bold' text-anchor='middle' fill='%231a1005'%3ETIL%3C/text%3E%3C/svg%3E" />
 </head>
 <body>
@@ -38,13 +39,7 @@
         Sign in to your till, open a shift, ring sales and close out with a
         cash-up that reconciles to the cent — across the whole group.
       </p>
-      <div class="brand-chips">
-        <span class="brand-chip">Chicken Inn</span>
-        <span class="brand-chip">Chicken Slice</span>
-        <span class="brand-chip">Pizza Inn</span>
-        <span class="brand-chip">Creamy Inn</span>
-        <span class="brand-chip">Baker's Inn</span>
-      </div>
+      <div class="brand-chips" id="brandChips"></div>
     </div>
 
     <div class="aside-foot">
@@ -246,8 +241,10 @@
       </div>
     </div>
     <button class="bo-nav-item active" data-view="dashboard"><span class="ni">◫</span> Dashboard</button>
+    <button class="bo-nav-item" data-view="turnover"><span class="ni">∑</span> Turnover</button>
     <button class="bo-nav-item" data-view="orders"><span class="ni">≡</span> Sales</button>
     <button class="bo-nav-item" data-view="shifts"><span class="ni">◷</span> Shifts &amp; cash-up</button>
+    <button class="bo-nav-item admin-only" data-view="brands"><span class="ni">✦</span> Brands</button>
     <button class="bo-nav-item" data-view="premises"><span class="ni">⌂</span> Premises</button>
     <button class="bo-nav-item" data-view="staff"><span class="ni">☺</span> Staff</button>
     <button class="bo-nav-item" data-view="menu"><span class="ni">▤</span> Menu</button>
@@ -256,14 +253,16 @@
     <button class="bo-nav-item" data-view="promotions"><span class="ni">％</span> Promotions</button>
     <button class="bo-nav-item" data-view="cash"><span class="ni">◫</span> Cash control</button>
     <button class="bo-nav-item" data-view="attendance"><span class="ni">⏱</span> Attendance</button>
+    <button class="bo-nav-item" data-view="expenses"><span class="ni">−</span> Expenses &amp; P&amp;L</button>
     <button class="bo-nav-item" data-view="reports"><span class="ni">◔</span> Reports</button>
     <button class="bo-nav-item" data-view="settings"><span class="ni">⚙</span> Settings</button>
     <button class="bo-nav-item" data-view="integrations"><span class="ni">⇄</span> Integrations</button>
     <button class="bo-nav-item" data-view="audit"><span class="ni">⚑</span> Audit trail</button>
     <div class="bo-side-foot">
       <div class="credit">
-        <strong>TIL</strong> v3.0<br />Built by NK-Mods x Ntandomods
+        <strong>TIL</strong> v4.0<br />Built by NK-Mods x Ntandomods
       </div>
+      <button class="btn btn-ghost btn-sm btn-block admin-only-btn" id="boBackup" style="display:none">Download backup</button>
       <button class="btn btn-ghost btn-sm btn-block" id="boLogout">Sign out</button>
     </div>
   </nav>
@@ -297,5 +296,6 @@
 
 <script src="app.js"></script>
 <script src="v3.js"></script>
+<script src="v4.js"></script>
 </body>
 </html>
