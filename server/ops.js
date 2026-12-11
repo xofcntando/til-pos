@@ -110,6 +110,13 @@ module.exports = function mountOps(app, { requireAdmin, requireBackOffice, requi
     });
     res.json({ ok: true });
   });
+  app.get('/api/orders/ready', requireAuth, (req, res) => {
+    if (!req.user.premises_id) return res.json({ orders: [] });
+    const rows = db.prepare(`SELECT id, ref, table_no, order_type, created_at FROM orders
+      WHERE premises_id = ? AND biz_date = ? AND status IN ('paid','part_refunded') AND kitchen_status = 'ready'
+      ORDER BY id`).all(req.user.premises_id, bizDate());
+    res.json({ orders: rows });
+  });
   app.get('/api/ops/devices', requireAuth, (req, res) => {
     const now = Date.now();
     for (const [k, v] of devices) if (now - v.seen > 24 * 3600e3) devices.delete(k);
