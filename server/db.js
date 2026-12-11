@@ -17,11 +17,13 @@ db.pragma('foreign_keys = ON');
 /* yet, and v1 shipped demo premises that must not survive).           */
 /* ------------------------------------------------------------------ */
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
+const REBUILD_BELOW = 2; // v1 shipped demo premises that must not survive
 const currentVersion = db.pragma('user_version', { simple: true });
 
-if (currentVersion < SCHEMA_VERSION) {
+if (currentVersion < REBUILD_BELOW) {
   db.exec(`
+    DROP TABLE IF EXISTS order_payments;
     DROP TABLE IF EXISTS order_items;
     DROP TABLE IF EXISTS orders;
     DROP TABLE IF EXISTS shifts;
@@ -32,9 +34,9 @@ if (currentVersion < SCHEMA_VERSION) {
     DROP TABLE IF EXISTS premises;
   `);
   if (currentVersion > 0) {
-    console.log(`[til] migrating schema v${currentVersion} -> v${SCHEMA_VERSION} (database rebuilt)`);
+    console.log(`[til] rebuilding database (v${currentVersion} -> v${REBUILD_BELOW})`);
   }
-  db.pragma(`user_version = ${SCHEMA_VERSION}`);
+  db.pragma(`user_version = ${REBUILD_BELOW}`);
 }
 
 db.exec(`
@@ -238,4 +240,7 @@ function seed() {
 
 seed();
 
-module.exports = { db, DB_PATH, MENU_TEMPLATES, BRANDS };
+/* v2 -> v3 is additive: new columns and new tables, nothing dropped. */
+require('./schema3').migrate(db);
+
+module.exports = { db, DB_PATH, MENU_TEMPLATES, BRANDS, SCHEMA_VERSION };

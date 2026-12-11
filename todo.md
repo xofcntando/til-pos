@@ -1,30 +1,41 @@
-# TIL v2 — build tracker
+# TIL v3 — "2026 Platform" build plan
 
-## Backend
-- [x] Schema v2 with invoice_token + kitchen_status, PRAGMA user_version migration
-- [x] Remove all fake premises; seed ONLY admin Ntando / mods
-- [x] Hard premises isolation (scope from session, not query param)
-- [x] Login rate limiting + security headers + CSP
-- [x] Admin: create/edit premises (+ brand menu template)
-- [x] Admin/manager: create/edit users, reset secrets (role-aware PIN vs password)
-- [x] Menu item CRUD per premises
-- [x] Kitchen API: live orders + status bump
-- [x] Invoice: token per order + printable 80mm page
+## 1. Business verticals (support every business)
+- [ ] `server/verticals.js` — 14 verticals (QSR, restaurant, café, bakery, grocery, butchery, pharmacy, liquor, salon, hardware, fuel, fashion, electronics, laundry) each with catalogue + tax/service/order-type defaults
+- [ ] Schema: `premises.business_type, currency, tax_rate, tax_inclusive, service_charge_rate, receipt_footer, table_count, order_types`
+- [ ] Premises create/edit accepts vertical + tax + currency
 
-## Frontend
-- [x] 5 themes + picker (persisted per user)
-- [x] Login tabs: Till | Kitchen
-- [x] Kitchen display screen (3 columns, 10s polling)
-- [x] Back office: Premises, Staff, Menu management forms
-- [x] Print invoice button + copy printer link
-- [x] Empty-state onboarding for first premises
+## 2. Schema v3 migration (additive, no data loss)
+- [ ] `order_payments` (split tenders), `customers`, `stock_movements`, `promotions`, `cash_movements`, `time_clock`, `api_keys`, `webhooks`
+- [ ] New order columns: order_type, table_no, customer_id, tax_amount, service_charge, delivery_fee, rider, refunded, promo_code, loyalty_earned
+- [ ] New menu columns: sku, cost, stock_qty, low_stock_at, track_stock, modifiers
 
-## Fixes found during testing
-- [x] Duplicate theme toast (double mountThemePickers)
-- [x] Role-aware secret label not syncing (added syncSecretField)
-- [x] Reset button label/behaviour now role-aware (PIN vs password)
+## 3. Backend API
+- [ ] `server/api3.js` — register(app, ctx) module
+- [ ] GET /api/verticals (public), GET /api/config/:premisesId (public subset)
+- [ ] POST /api/orders v3: order types, tables, split payments, promo codes, tax, service charge, loyalty, stock decrement
+- [ ] POST /api/orders/:id/refund (full/partial)
+- [ ] Customers CRUD + lookup by phone
+- [ ] Inventory: stock adjust, restock, low-stock list, movements
+- [ ] Promotions CRUD + validate
+- [ ] Cash movements + X-report + Z-report
+- [ ] Time clock in/out + attendance list
+- [ ] GET /api/insights/tiles — advanced KPI tiles w/ deltas + sparklines
+- [ ] GET /api/insights/reports — category, staff, product margin, hourly heat
+- [ ] API keys + webhooks (admin)
+- [ ] Health endpoint → version 3
 
-## Ship
-- [x] Test full flow in browser (sale, invoice, kitchen, back office, themes, isolation)
-- [x] Update README
-- [x] Commit + push
+## 4. Frontend
+- [ ] `public/v3.js` — tile dashboard, order-type/tables, split pay, promo, customers, inventory, cash, attendance, reports, settings
+- [ ] `public/v3.css` — tile grid, sparklines, chips, steppers
+- [ ] index.html: load v3 assets, add nav items
+- [ ] Receipt: tax, service charge, loyalty, order type, table
+
+## 5. PWA
+- [ ] manifest.webmanifest + sw.js + icons
+
+## 6. Verify
+- [ ] node --check all files
+- [ ] Fresh DB boot, create premises per vertical, sell with split pay + promo
+- [ ] Isolation re-test (manager cannot see other premises)
+- [ ] README + commit + push

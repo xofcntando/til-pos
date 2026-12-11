@@ -4,6 +4,9 @@ const path = require('path');
 const express = require('express');
 const { db, DB_PATH, MENU_TEMPLATES, BRANDS } = require('./db');
 const {
+  VERTICALS, VERTICAL_KEYS, BRAND_VERTICAL, ORDER_TYPES, getVertical, verticalList
+} = require('./verticals');
+const {
   nowISO, bizDate, bizHour, makeSalt, hashSecret, verifySecret,
   uid, parseCookies, money, TZ
 } = require('./helpers');
@@ -153,7 +156,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
     app: 'TIL — Till Operator System',
-    version: 2,
+    version: 3,
     by: 'NK-Mods x Ntandomods',
     timezone: TZ,
     businessDate: bizDate()
@@ -258,8 +261,12 @@ app.get('/api/me', (req, res) => {
 
   let premises = null;
   if (user.premises_id) {
-    premises = db.prepare('SELECT id, code, name, brand, city, address, phone FROM premises WHERE id = ?')
-      .get(user.premises_id);
+    premises = db.prepare(
+      `SELECT id, code, name, brand, city, address, phone, business_type, currency,
+              currency_symbol, tax_rate, tax_inclusive, service_charge_rate, table_count,
+              order_types, loyalty_rate, receipt_footer
+       FROM premises WHERE id = ?`
+    ).get(user.premises_id);
   }
   const shift = db.prepare(
     `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
@@ -735,34 +742,73 @@ app.post('/api/manage/premises', requireAdmin, (req, res) => {
   const code = String(b.code || '').trim().toUpperCase();
   const name = String(b.name || '').trim();
   const brand = String(b.brand || '').trim();
-  if (!code || !/^[A-Z0-9-]{2,12}$/.test(code)) {
-    return fail(res, 400, 'Code must be 2–12 characters: letters, numbers or dashes');
+  if (!code || !/^[A-Z0-9-]{2,16}$/.test(code)) {
+    return fail(res, 400, 'Code must be 2–16 characters: letters, numbers or dashes');
   }
   if (!name) return fail(res, 400, 'Premises name is required');
-  if (!BRANDS.includes(brand)) return fail(res, 400, 'Choose a valid brand');
+
+  const vKey = String(b.business_type || '').trim();
+  if (vKey && !VERTICAL_KEYS.includes(vKey)) return fail(res, 400, 'Choose a valid business type');
+  const business_type = vKey || BRAND_VERTICAL[brand] || 'fastfood';
+  const vertical = getVertical(business_type);
 
   const dupe = db.prepare('SELECT id FROM premises WHERE code = ?').get(code);
   if (dupe) return fail(res, 409, 'That premises code is already in use');
 
+  const num = (v, d) => (v === undefined || v === null || v === '' ? d : Number(v));
+  const taxRate = num(b.tax_rate, vertical.tax_rate);
+  const scRate = num(b.service_charge_rate, vertical.service_charge_rate);
+  const tables = num(b.table_count, vertical.table_count);
+  const orderTypes = Array.isArray(b.order_types) && b.order_types.length
+    ? b.order_types.join(',') : vertical.order_types.join(',');
+
   const tx = db.transaction(() => {
     const info = db.prepare(
-      `INSERT INTO premises (code, name, brand, city, address, phone, active, created_at)
-       VALUES (?,?,?,?,?,?,1,?)`
-    ).run(code, name, brand, String(b.city || '').trim() || null,
-      String(b.address || '').trim() || null, String(b.phone || '').trim() || null, nowISO());
+      `INSERT INTO premises (code, name, brand, city, address, phone, active, created_at,
+        business_type, currency, currency_symbol, tax_rate, tax_inclusive, service_charge_rate,
+        receipt_footer, table_count, order_types, loyalty_rate)
+       VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(code, name, brand || vertical.label, String(b.city || '').trim() || null,
+      String(b.address || '').trim() || null, String(b.phone || '').trim() || null, nowISO(),
+      business_type,
+      String(b.currency || 'USD').trim().toUpperCase(),
+      String(b.currency_symbol || '$').trim() || '$',
+      taxRate,
+      b.tax_inclusive === undefined ? (vertical.tax_inclusive ? 1 : 0) : (b.tax_inclusive ? 1 : 0),
+      scRate,
+      String(b.receipt_footer || '').trim() || null,
+      tables,
+      orderTypes,
+      num(b.loyalty_rate, 1));
 
     const pid = info.lastInsertRowid;
+
     if (b.with_template !== false) {
       const ins = db.prepare(
-        'INSERT INTO menu_items (premises_id, category, name, price, sort) VALUES (?,?,?,?,?)'
+        `INSERT INTO menu_items (premises_id, category, name, price, sort, sku, cost, stock_qty,
+          low_stock_at, track_stock)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`
       );
-      (MENU_TEMPLATES[brand] || []).forEach((row, i) => ins.run(pid, row[0], row[1], row[2], i));
+      const rows = MENU_TEMPLATES[brand] || vertical.items;
+      // Service verticals (salon, laundry) sell time, not units: nothing to
+      // count down. Retail verticals track stock from the opening balance.
+      const trackStock = vertical.track_stock === false ? 0 : 1;
+      rows.forEach((row, i) => {
+        const hasMeta = row.length >= 6;
+        const opening = hasMeta ? Number(row[4]) || 0 : 0;
+        ins.run(pid, row[0], row[1], row[2], i,
+          hasMeta ? row[5] : null,
+          hasMeta ? row[3] : 0,
+          opening,
+          Math.max(5, Math.round(opening * 0.1)),
+          trackStock && opening > 0 ? 1 : 0);
+      });
     }
     return pid;
   });
 
   const pid = tx();
-  audit(req.user, 'PREMISES_CREATE', `${code} — ${name} (${brand})`, undefined, pid);
+  audit(req.user, 'PREMISES_CREATE', `${code} — ${name} (${vertical.label})`, undefined, pid);
   res.json({ premises: db.prepare('SELECT * FROM premises WHERE id = ?').get(pid) });
 });
 
@@ -775,14 +821,31 @@ app.patch('/api/manage/premises/:id', requireAdmin, (req, res) => {
   const name = b.name !== undefined ? String(b.name).trim() : p.name;
   if (!name) return fail(res, 400, 'Name cannot be empty');
 
+  const numOr = (v, d) => (v === undefined || v === null || v === '' ? d : Number(v));
+
   db.prepare(
-    `UPDATE premises SET name = ?, city = ?, address = ?, phone = ?, active = ? WHERE id = ?`
+    `UPDATE premises SET name = ?, city = ?, address = ?, phone = ?, active = ?,
+      business_type = ?, currency = ?, currency_symbol = ?, tax_rate = ?, tax_inclusive = ?,
+      service_charge_rate = ?, receipt_footer = ?, table_count = ?, order_types = ?,
+      loyalty_rate = ?, manager_note = ?
+     WHERE id = ?`
   ).run(
     name,
     b.city !== undefined ? (String(b.city).trim() || null) : p.city,
     b.address !== undefined ? (String(b.address).trim() || null) : p.address,
     b.phone !== undefined ? (String(b.phone).trim() || null) : p.phone,
     b.active !== undefined ? (b.active ? 1 : 0) : p.active,
+    b.business_type && VERTICAL_KEYS.includes(b.business_type) ? b.business_type : p.business_type,
+    b.currency !== undefined ? String(b.currency).trim().toUpperCase() : p.currency,
+    b.currency_symbol !== undefined ? (String(b.currency_symbol).trim() || '$') : p.currency_symbol,
+    numOr(b.tax_rate, p.tax_rate),
+    b.tax_inclusive !== undefined ? (b.tax_inclusive ? 1 : 0) : p.tax_inclusive,
+    numOr(b.service_charge_rate, p.service_charge_rate),
+    b.receipt_footer !== undefined ? (String(b.receipt_footer).trim() || null) : p.receipt_footer,
+    numOr(b.table_count, p.table_count),
+    Array.isArray(b.order_types) ? b.order_types.join(',') : p.order_types,
+    numOr(b.loyalty_rate, p.loyalty_rate),
+    b.manager_note !== undefined ? (String(b.manager_note).trim() || null) : p.manager_note,
     id
   );
   audit(req.user, 'PREMISES_UPDATE', `${p.code} updated`, undefined, id);
@@ -986,7 +1049,13 @@ function loadInvoice(token) {
   const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
   const premises = db.prepare('SELECT * FROM premises WHERE id = ?').get(order.premises_id);
   const operator = db.prepare('SELECT full_name FROM users WHERE id = ?').get(order.operator_id);
-  return { order, items, premises, operator };
+  let payments = [];
+  try { payments = db.prepare('SELECT * FROM order_payments WHERE order_id = ? ORDER BY id').all(order.id); } catch (_) { payments = []; }
+  let customer = null;
+  if (order.customer_id) {
+    try { customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(order.customer_id); } catch (_) { customer = null; }
+  }
+  return { order, items, premises, operator, payments, customer };
 }
 
 app.get('/api/invoice/:token', (req, res) => {
@@ -999,12 +1068,15 @@ app.get('/invoice/:token', (req, res) => {
   const data = loadInvoice(req.params.token);
   if (!data) return res.status(404).send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:40px"><h1>404</h1><p>Invoice not found.</p></body>');
 
-  const { order, items, premises, operator } = data;
+  const { order, items, premises, operator, payments, customer } = data;
   const e = (s) => String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const m = (n) => '$' + (Number(n) || 0).toFixed(2);
+  const sym = premises.currency_symbol || '$';
+  const m = (n) => sym + (Number(n) || 0).toFixed(2);
   const when = new Date(order.created_at).toLocaleString('en-GB');
   const auto = req.query.auto === '1';
+  const typeLabel = (order.order_type || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  const tenders = (payments && payments.length) ? payments : null;
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(`<!DOCTYPE html>
@@ -1020,14 +1092,16 @@ app.get('/invoice/:token', (req, res) => {
   h1 { font-size: 15px; margin: 0 0 2px; text-align:center; letter-spacing:.06em; }
   .sub { text-align:center; font-size: 10px; margin-bottom: 10px; }
   .rule { border-top: 1px dashed #000; margin: 8px 0; }
-  .row { display:flex; justify-content:space-between; font-size: 10.5px; line-height:1.55; }
+  .row { display:flex; justify-content:space-between; font-size: 10.5px; line-height:1.55; gap:8px; }
   .row.b { font-weight: 700; }
+  .row span:last-child { text-align:right; }
   .item { margin-bottom: 3px; }
   .item .n { font-size: 10.5px; }
   .item .d { display:flex; justify-content:space-between; font-size: 10px; padding-left: 8px; }
   .total { display:flex; justify-content:space-between; font-size: 13px; font-weight: 700; margin-top: 4px; }
-  .foot { text-align:center; font-size: 9px; margin-top: 12px; line-height:1.6; }
+  .foot { text-align:center; font-size: 9px; margin-top: 12px; line-height:1.6; white-space:pre-line; }
   .barcode { text-align:center; font-size: 9px; letter-spacing: .18em; margin-top: 8px; }
+  .tag { display:inline-block; border:1px solid #000; border-radius:3px; padding:0 4px; font-size:9px; }
   .toolbar { max-width: 72mm; margin: 0 auto 14px; display:flex; gap:8px; }
   .toolbar button { flex:1; padding: 10px; border:0; border-radius: 8px; background:#111827; color:#fff; font-size: 13px; font-weight:600; cursor:pointer; }
   .toolbar button.alt { background:#e5e7eb; color:#111827; }
@@ -1047,12 +1121,17 @@ app.get('/invoice/:token', (req, res) => {
   <div class="sub">${e(premises.brand)}${premises.city ? ' · ' + e(premises.city) : ''}</div>
   ${premises.address ? `<div class="sub">${e(premises.address)}</div>` : ''}
   ${premises.phone ? `<div class="sub">Tel ${e(premises.phone)}</div>` : ''}
+  ${premises.tax_number ? `<div class="sub">VAT ${e(premises.tax_number)}</div>` : ''}
   <div class="rule"></div>
   <div class="row"><span>Invoice</span><span>${e(order.ref)}</span></div>
   <div class="row"><span>Date</span><span>${e(when)}</span></div>
   <div class="row"><span>Served by</span><span>${e(operator ? operator.full_name : '—')}</span></div>
-  <div class="row"><span>Payment</span><span>${e(String(order.payment_method).toUpperCase())}</span></div>
+  ${typeLabel ? `<div class="row"><span>Type</span><span>${e(typeLabel)}</span></div>` : ''}
+  ${order.table_no ? `<div class="row"><span>Table</span><span>${e(order.table_no)}</span></div>` : ''}
+  ${customer ? `<div class="row"><span>Customer</span><span>${e(customer.name)}</span></div>` : ''}
+  <div class="row"><span>Payment</span><span>${e(String(order.payment_method || '').toUpperCase())}</span></div>
   ${order.status === 'void' ? '<div class="row b"><span>** VOIDED **</span><span></span></div>' : ''}
+  ${order.refunded ? `<div class="row b"><span>** REFUNDED ${m(order.refunded)} **</span><span></span></div>` : ''}
   <div class="rule"></div>
   ${items.map((i) => `
     <div class="item">
@@ -1061,18 +1140,21 @@ app.get('/invoice/:token', (req, res) => {
     </div>`).join('')}
   <div class="rule"></div>
   <div class="row"><span>Subtotal</span><span>${m(order.subtotal)}</span></div>
-  ${order.discount > 0 ? `<div class="row"><span>Discount</span><span>-${m(order.discount)}</span></div>` : ''}
+  ${order.discount > 0 ? `<div class="row"><span>Discount${order.promo_code ? ' (' + e(order.promo_code) + ')' : ''}</span><span>-${m(order.discount)}</span></div>` : ''}
+  ${order.service_charge > 0 ? `<div class="row"><span>Service charge</span><span>${m(order.service_charge)}</span></div>` : ''}
+  ${order.delivery_fee > 0 ? `<div class="row"><span>Delivery</span><span>${m(order.delivery_fee)}</span></div>` : ''}
+  ${order.tax_amount > 0 ? `<div class="row"><span>${premises.tax_inclusive ? 'VAT (incl.)' : 'VAT'}</span><span>${m(order.tax_amount)}</span></div>` : ''}
   <div class="total"><span>TOTAL</span><span>${m(order.total)}</span></div>
-  ${order.payment_method === 'cash' ? `
+  ${tenders ? tenders.map((p) => `<div class="row" style="margin-top:2px"><span>${e(String(p.method).toUpperCase())}</span><span>${m(p.amount)}</span></div>`).join('')
+    : (order.payment_method === 'cash' ? `
     <div class="row" style="margin-top:4px"><span>Tendered</span><span>${m(order.tendered)}</span></div>
-    <div class="row"><span>Change</span><span>${m(order.change_due)}</span></div>` : ''}
+    <div class="row"><span>Change</span><span>${m(order.change_due)}</span></div>` : '')}
+  ${order.change_due > 0 ? `<div class="row"><span>Change</span><span>${m(order.change_due)}</span></div>` : ''}
+  ${order.loyalty_earned > 0 ? `<div class="row"><span>Points earned</span><span>+${order.loyalty_earned}</span></div>` : ''}
+  ${order.loyalty_redeemed > 0 ? `<div class="row"><span>Points redeemed</span><span>-${order.loyalty_redeemed}</span></div>` : ''}
   <div class="rule"></div>
-  <div class="foot">
-    Thank you for dining with us.<br>
-    Keep this invoice for any queries.<br><br>
-    TIL · Till Operator System<br>
-    NK-Mods x Ntandomods
-  </div>
+  <div class="foot">${e(premises.receipt_footer || 'Thank you for your business.\nKeep this invoice for any queries.')}
+    <br><br>TIL · Till Operator System<br>NK-Mods x Ntandomods</div>
   <div class="barcode">${e(order.ref)}</div>
 </div>
 ${auto ? '<script>window.addEventListener("load",function(){setTimeout(function(){window.print();},350);});</script>' : ''}
@@ -1082,6 +1164,26 @@ ${auto ? '<script>window.addEventListener("load",function(){setTimeout(function(
 /* ================================================================== */
 /* Static front end                                                    */
 /* ================================================================== */
+
+/* ================================================================== */
+/* v3 platform routes                                                  */
+/* ================================================================== */
+
+require('./api3')(app, {
+  db,
+  requireAuth,
+  requireRole,
+  requireBackOffice,
+  requireAdmin,
+  scopeOf,
+  audit,
+  fail,
+  money,
+  uid,
+  bizDate,
+  bizHour,
+  nowISO
+});
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 app.use(express.static(PUBLIC_DIR, { extensions: ['html'] }));

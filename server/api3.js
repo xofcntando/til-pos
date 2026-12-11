@@ -1,0 +1,1126 @@
+'use strict';
+
+/* ==================================================================== */
+/* TIL v3 API                                                           */
+/*                                                                      */
+/* Everything that turns TIL from a chicken-shop till into a platform:   */
+/* verticals, order types, split payments, promotions, loyalty, stock,   */
+/* cash control, attendance, analytics tiles and integrations.           */
+/*                                                                      */
+/* Mounted from server/index.js with the auth helpers injected, so the   */
+/* premises-isolation rules are identical to the v2 routes.              */
+/* ==================================================================== */
+
+const crypto = require('crypto');
+const { ORDER_TYPES, getVertical, verticalList, VERTICAL_KEYS } = require('./verticals');
+
+const METHODS = ['cash', 'card', 'mobile', 'voucher', 'transfer'];
+
+function isoAddDays(iso, n) {
+  const d = new Date(iso + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+module.exports = function register(app, ctx) {
+  const {
+    db, requireAuth, requireRole, requireBackOffice, requireAdmin,
+    scopeOf, audit, fail, money, uid, bizDate, bizHour, nowISO
+  } = ctx;
+
+  /* ------------------------------------------------------------------ */
+  /* Scope helpers                                                       */
+  /* ------------------------------------------------------------------ */
+
+  /** Scoped users are pinned to their own premises; admins may pass one. */
+  function resolveScope(user, requested) {
+    if (user.role !== 'admin') return Number(user.premises_id);
+    const n = Number(requested);
+    return n > 0 ? n : null; // null = whole group
+  }
+
+  function scopeClause(scope, col) {
+    return scope === null ? { sql: '1=1', params: [] } : { sql: `${col} = ?`, params: [scope] };
+  }
+
+  function premisesById(id) {
+    return db.prepare('SELECT * FROM premises WHERE id = ?').get(id);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Public: verticals, order types, per-premises config                 */
+  /* ------------------------------------------------------------------ */
+
+  app.get('/api/verticals', (req, res) => res.json(verticalList()));
+
+  app.get('/api/order-types', (req, res) => {
+    res.json(Object.keys(ORDER_TYPES).map((k) => ({ key: k, label: ORDER_TYPES[k] })));
+  });
+
+  app.get('/api/config/:premisesId', (req, res) => {
+    const p = premisesById(Number(req.params.premisesId));
+    if (!p || !p.active) return fail(res, 404, 'Premises not found');
+    const v = getVertical(p.business_type);
+    res.json({
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      brand: p.brand,
+      business_type: p.business_type,
+      vertical_label: v.label,
+      unit_label: v.unit_label,
+      currency: p.currency,
+      currency_symbol: p.currency_symbol,
+      tax_rate: p.tax_rate,
+      tax_inclusive: !!p.tax_inclusive,
+      service_charge_rate: p.service_charge_rate,
+      table_count: p.table_count,
+      order_types: String(p.order_types || '').split(',').filter(Boolean),
+      loyalty_rate: p.loyalty_rate,
+      receipt_footer: p.receipt_footer
+    });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Checkout                                                            */
+  /* ------------------------------------------------------------------ */
+
+  function nextRef(code, premisesId) {
+    const d = bizDate().replace(/-/g, '');
+    const n = db.prepare('SELECT COUNT(*) AS c FROM orders WHERE premises_id = ? AND biz_date = ?')
+      .get(premisesId, bizDate()).c + 1;
+    return `${code}-${d}-${String(n).padStart(4, '0')}`;
+  }
+
+  function activePromo(premisesId, code) {
+    const today = bizDate();
+    const p = db.prepare(
+      `SELECT * FROM promotions WHERE premises_id = ? AND UPPER(code) = ? AND active = 1`
+    ).get(premisesId, String(code).trim().toUpperCase());
+    if (!p) return null;
+    if (p.starts_at && today < p.starts_at) return null;
+    if (p.ends_at && today > p.ends_at) return null;
+    if (p.max_uses > 0 && p.uses >= p.max_uses) return null;
+    return p;
+  }
+
+  function fireWebhooks(premisesId, event, payload) {
+    let hooks = [];
+    try {
+      hooks = db.prepare('SELECT * FROM webhooks WHERE active = 1 AND (premises_id IS NULL OR premises_id = ?)')
+        .all(premisesId);
+    } catch (e) { return; }
+    for (const h of hooks) {
+      if (!String(h.events || '').split(',').includes(event)) continue;
+      const body = JSON.stringify({ event, at: nowISO(), premises_id: premisesId, data: payload });
+      const headers = { 'Content-Type': 'application/json', 'X-TIL-Event': event };
+      if (h.secret) {
+        headers['X-TIL-Signature'] = 'sha256=' +
+          crypto.createHmac('sha256', h.secret).update(body).digest('hex');
+      }
+      fetch(h.url, { method: 'POST', headers, body }).catch(() => {});
+    }
+  }
+
+  app.post('/api/checkout', requireRole('operator'), (req, res) => {
+    const b = req.body || {};
+    const items = Array.isArray(b.items) ? b.items : [];
+    if (!items.length) return fail(res, 400, 'Cart is empty');
+
+    const shift = db.prepare(
+      `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
+    ).get(req.user.id);
+    if (!shift) return fail(res, 409, 'Open a shift before ringing sales');
+
+    const premises = premisesById(req.user.premises_id);
+    if (!premises || !premises.active) return fail(res, 403, 'This premises is disabled');
+
+    const getItem = db.prepare(
+      'SELECT * FROM menu_items WHERE id = ? AND premises_id = ? AND active = 1'
+    );
+
+    const lines = [];
+    let subtotal = 0;
+    let costTotal = 0;
+    for (const it of items) {
+      const menu = getItem.get(Number(it.id), req.user.premises_id);
+      if (!menu) return fail(res, 400, `Item ${it.id} is not on this premises' menu`);
+      const qty = Math.max(1, Math.min(999, parseInt(it.qty, 10) || 1));
+      const lineTotal = money(menu.price * qty);
+      subtotal = money(subtotal + lineTotal);
+      costTotal = money(costTotal + (Number(menu.cost) || 0) * qty);
+      lines.push({ menu, qty, lineTotal });
+    }
+
+    for (const l of lines) {
+      if (l.menu.track_stock && Number(l.menu.stock_qty) < l.qty) {
+        return fail(res, 409, `Not enough stock for ${l.menu.name} — ${l.menu.stock_qty} left`);
+      }
+    }
+
+    /* ------------------------------ discounts ------------------------ */
+    let discount = money(Math.max(0, Number(b.discount) || 0));
+    let promo = null;
+    if (b.promo_code) {
+      promo = activePromo(req.user.premises_id, b.promo_code);
+      if (!promo) return fail(res, 400, 'That promotion code is not valid here');
+      if (promo.min_spend > 0 && subtotal < promo.min_spend) {
+        return fail(res, 400, `Spend at least ${money(promo.min_spend).toFixed(2)} to use ${promo.code}`);
+      }
+      discount = money(discount + (promo.kind === 'percent'
+        ? money(subtotal * promo.value / 100)
+        : money(promo.value)));
+    }
+    if (discount > subtotal) discount = subtotal;
+
+    /* ------------------------------ charges -------------------------- */
+    const net = money(subtotal - discount);
+    const serviceCharge = money(net * (Number(premises.service_charge_rate) || 0) / 100);
+    const orderType = ORDER_TYPES[b.order_type] ? b.order_type : 'takeaway';
+    const deliveryFee = orderType === 'delivery'
+      ? money(Math.max(0, Number(b.delivery_fee) || 0)) : 0;
+    const base = money(net + serviceCharge + deliveryFee);
+
+    const rate = Number(premises.tax_rate) || 0;
+    let taxAmount;
+    let total;
+    if (premises.tax_inclusive) {
+      taxAmount = rate > 0 ? money(base * rate / (100 + rate)) : 0;
+      total = base;
+    } else {
+      taxAmount = money(base * rate / 100);
+      total = money(base + taxAmount);
+    }
+
+    /* ------------------------------ loyalty -------------------------- */
+    let customer = null;
+    if (b.customer_id) {
+      customer = db.prepare('SELECT * FROM customers WHERE id = ? AND premises_id = ?')
+        .get(Number(b.customer_id), req.user.premises_id);
+    } else if (b.customer_phone) {
+      customer = db.prepare('SELECT * FROM customers WHERE phone = ? AND premises_id = ?')
+        .get(String(b.customer_phone).trim(), req.user.premises_id);
+    }
+
+    let loyaltyRedeemed = 0;
+    const wantRedeem = Math.max(0, Math.floor(Number(b.loyalty_redeem) || 0));
+    if (wantRedeem > 0) {
+      if (!customer) return fail(res, 400, 'Attach a customer before redeeming points');
+      const usable = Math.min(wantRedeem, customer.points, Math.floor(total * 100));
+      if (usable > 0) {
+        loyaltyRedeemed = usable;
+        total = money(total - usable / 100);
+      }
+    }
+
+    /* ------------------------------ payments ------------------------- */
+    let payments;
+    if (Array.isArray(b.payments) && b.payments.length) {
+      payments = b.payments.map((p) => ({
+        method: METHODS.includes(p.method) ? p.method : 'cash',
+        amount: money(Math.max(0, Number(p.amount) || 0)),
+        reference: String(p.reference || '').slice(0, 60) || null
+      }));
+    } else {
+      payments = [{
+        method: METHODS.includes(b.payment_method) ? b.payment_method : 'cash',
+        amount: money(Number(b.tendered) || total),
+        reference: null
+      }];
+    }
+
+    const paid = money(payments.reduce((s, p) => s + p.amount, 0));
+    if (paid + 0.005 < total) {
+      return fail(res, 400, `Payments total ${paid.toFixed(2)} but the bill is ${total.toFixed(2)}`);
+    }
+    // Change can only come out of the cash drawer, never a card terminal.
+    const cashPaid = money(payments.filter((p) => p.method === 'cash')
+      .reduce((s, p) => s + p.amount, 0));
+    if (paid - total > cashPaid + 0.005) {
+      return fail(res, 400, 'Change cannot exceed the cash tendered — reduce the card amount');
+    }
+    const change = money(Math.max(0, paid - total));
+    const method = payments.length > 1 ? 'split' : payments[0].method;
+
+    const ref = nextRef(premises.code, req.user.premises_id);
+    const invoiceToken = uid(16);
+    const loyaltyEarned = customer
+      ? Math.floor(total * (Number(premises.loyalty_rate) || 0)) : 0;
+
+    const tx = db.transaction(() => {
+      const info = db.prepare(
+        `INSERT INTO orders (ref, invoice_token, premises_id, shift_id, operator_id, created_at,
+          biz_date, biz_hour, subtotal, discount, total, payment_method, tendered, change_due,
+          status, kitchen_status, note, order_type, table_no, customer_id, tax_amount,
+          service_charge, delivery_fee, rider, promo_code, loyalty_earned, loyalty_redeemed,
+          cost_total)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'paid','new',?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).run(ref, invoiceToken, req.user.premises_id, shift.id, req.user.id, nowISO(),
+        bizDate(), bizHour(), subtotal, discount, total, method, paid, change,
+        String(b.note || '').slice(0, 300) || null,
+        orderType,
+        String(b.table_no || '').slice(0, 12) || null,
+        customer ? customer.id : null,
+        taxAmount, serviceCharge, deliveryFee,
+        String(b.rider || '').slice(0, 60) || null,
+        promo ? promo.code : null,
+        loyaltyEarned, loyaltyRedeemed, costTotal);
+
+      const orderId = info.lastInsertRowid;
+
+      const insItem = db.prepare(
+        `INSERT INTO order_items (order_id, menu_item_id, name, unit_price, qty, line_total)
+         VALUES (?,?,?,?,?,?)`
+      );
+      const insPay = db.prepare(
+        `INSERT INTO order_payments (order_id, method, amount, reference, created_at)
+         VALUES (?,?,?,?,?)`
+      );
+      const insMove = db.prepare(
+        `INSERT INTO stock_movements (premises_id, menu_item_id, delta, balance, reason, reference, user_id, at)
+         VALUES (?,?,?,?,?,?,?,?)`
+      );
+
+      for (const l of lines) {
+        insItem.run(orderId, l.menu.id, l.menu.name, l.menu.price, l.qty, l.lineTotal);
+        if (l.menu.track_stock) {
+          const balance = money(Number(l.menu.stock_qty) - l.qty);
+          db.prepare('UPDATE menu_items SET stock_qty = ? WHERE id = ?').run(balance, l.menu.id);
+          insMove.run(req.user.premises_id, l.menu.id, -l.qty, balance, 'sale', ref, req.user.id, nowISO());
+        }
+      }
+      for (const p of payments) insPay.run(orderId, p.method, p.amount, p.reference, nowISO());
+
+      if (customer) {
+        db.prepare(
+          `UPDATE customers SET visits = visits + 1, spend = ?, points = ?, last_visit = ?
+           WHERE id = ?`
+        ).run(money(Number(customer.spend) + total),
+          Math.max(0, Number(customer.points) - loyaltyRedeemed + loyaltyEarned),
+          nowISO(), customer.id);
+      }
+
+      if (promo) {
+        db.prepare('UPDATE promotions SET uses = uses + 1 WHERE id = ?').run(promo.id);
+      }
+
+      return orderId;
+    });
+
+    const orderId = tx();
+    audit(req.user, 'SALE', `${ref} ${method} ${lines.length} line(s)`, total);
+
+    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+    const orderItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
+    const orderPayments = db.prepare('SELECT * FROM order_payments WHERE order_id = ?').all(orderId);
+
+    fireWebhooks(req.user.premises_id, 'sale', {
+      ref, total, order_type: orderType, items: orderItems.length, method
+    });
+
+    res.json({
+      order, items: orderItems, payments: orderPayments,
+      change_due: change,
+      invoice_url: `/invoice/${invoiceToken}`,
+      loyalty: customer ? { earned: loyaltyEarned, redeemed: loyaltyRedeemed } : null
+    });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Refunds                                                             */
+  /* ------------------------------------------------------------------ */
+
+  app.post('/api/backoffice/orders/:id/refund', requireBackOffice, (req, res) => {
+    const id = Number(req.params.id);
+    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+    if (!order) return fail(res, 404, 'Order not found');
+    if (scopeOf(req.user) !== null && Number(order.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That order belongs to another premises');
+    }
+    if (order.status === 'void') return fail(res, 409, 'A voided order cannot be refunded');
+
+    const remaining = money(Number(order.total) - Number(order.refunded || 0));
+    if (remaining <= 0) return fail(res, 409, 'This order is already fully refunded');
+
+    const amount = b2num(req.body && req.body.amount, remaining);
+    if (!(amount > 0)) return fail(res, 400, 'Refund amount must be greater than zero');
+    if (amount > remaining + 0.005) return fail(res, 400, `Maximum refund is ${remaining.toFixed(2)}`);
+
+    const newRefunded = money(Number(order.refunded || 0) + amount);
+    const full = newRefunded >= Number(order.total) - 0.005;
+    db.prepare('UPDATE orders SET refunded = ?, status = ? WHERE id = ?')
+      .run(newRefunded, full ? 'refunded' : 'part_refunded', id);
+
+    audit(req.user, 'REFUND', `${order.ref} refund ${amount.toFixed(2)}` +
+      (req.body && req.body.reason ? ` — ${String(req.body.reason).slice(0, 120)}` : ''), amount);
+
+    fireWebhooks(order.premises_id, 'refund', { ref: order.ref, amount, full });
+
+    res.json({ order: db.prepare('SELECT * FROM orders WHERE id = ?').get(id) });
+  });
+
+  function b2num(v, d) {
+    if (v === undefined || v === null || v === '') return d;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : d;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Customers & loyalty                                                 */
+  /* ------------------------------------------------------------------ */
+
+  app.get('/api/customers', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const s = scopeClause(scope, 'premises_id');
+    const q = String(req.query.q || '').trim();
+    let rows;
+    if (q) {
+      rows = db.prepare(
+        `SELECT * FROM customers WHERE ${s.sql} AND (name LIKE ? OR phone LIKE ?)
+         ORDER BY spend DESC LIMIT 200`
+      ).all(...s.params, `%${q}%`, `%${q}%`);
+    } else {
+      rows = db.prepare(
+        `SELECT * FROM customers WHERE ${s.sql} ORDER BY spend DESC LIMIT 200`
+      ).all(...s.params);
+    }
+    res.json(rows);
+  });
+
+  app.get('/api/customers/lookup', requireRole('operator'), (req, res) => {
+    const phone = String(req.query.phone || '').trim();
+    if (!phone) return fail(res, 400, 'phone required');
+    const row = db.prepare('SELECT * FROM customers WHERE phone = ? AND premises_id = ?')
+      .get(phone, req.user.premises_id);
+    res.json(row || null);
+  });
+
+  app.post('/api/customers', requireRole('operator', 'manager', 'admin'), (req, res) => {
+    const b = req.body || {};
+    const name = String(b.name || '').trim();
+    if (!name) return fail(res, 400, 'Customer name is required');
+    const pid = req.user.role === 'operator'
+      ? req.user.premises_id
+      : resolveScope(req.user, b.premises_id) || req.user.premises_id;
+    if (!pid) return fail(res, 400, 'premises_id required');
+
+    const phone = String(b.phone || '').trim() || null;
+    if (phone) {
+      const dupe = db.prepare('SELECT id FROM customers WHERE phone = ? AND premises_id = ?').get(phone, pid);
+      if (dupe) return fail(res, 409, 'A customer with that phone already exists');
+    }
+    const info = db.prepare(
+      `INSERT INTO customers (premises_id, name, phone, email, points, visits, spend, notes, created_at)
+       VALUES (?,?,?,?,?,0,0,?,?)`
+    ).run(pid, name, phone, String(b.email || '').trim() || null,
+      Math.max(0, parseInt(b.points, 10) || 0), String(b.notes || '').slice(0, 300) || null, nowISO());
+
+    audit(req.user, 'CUSTOMER_CREATE', `${name}${phone ? ' · ' + phone : ''}`, undefined, pid);
+    res.json({ customer: db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid) });
+  });
+
+  app.patch('/api/customers/:id', requireBackOffice, (req, res) => {
+    const c = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.params.id));
+    if (!c) return fail(res, 404, 'Customer not found');
+    if (scopeOf(req.user) !== null && Number(c.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That customer belongs to another premises');
+    }
+    const b = req.body || {};
+    db.prepare(
+      `UPDATE customers SET name = ?, phone = ?, email = ?, points = ?, notes = ? WHERE id = ?`
+    ).run(
+      b.name !== undefined ? String(b.name).trim() : c.name,
+      b.phone !== undefined ? (String(b.phone).trim() || null) : c.phone,
+      b.email !== undefined ? (String(b.email).trim() || null) : c.email,
+      b.points !== undefined ? Math.max(0, parseInt(b.points, 10) || 0) : c.points,
+      b.notes !== undefined ? (String(b.notes).slice(0, 300) || null) : c.notes,
+      c.id
+    );
+    res.json({ customer: db.prepare('SELECT * FROM customers WHERE id = ?').get(c.id) });
+  });
+
+  app.get('/api/customers/:id', requireBackOffice, (req, res) => {
+    const c = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.params.id));
+    if (!c) return fail(res, 404, 'Customer not found');
+    if (scopeOf(req.user) !== null && Number(c.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That customer belongs to another premises');
+    }
+    const orders = db.prepare(
+      'SELECT id, ref, created_at, total, order_type, status FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 50'
+    ).all(c.id);
+    res.json({ customer: c, orders });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Inventory                                                           */
+  /* ------------------------------------------------------------------ */
+
+  app.get('/api/inventory', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const s = scopeClause(scope, 'm.premises_id');
+    const rows = db.prepare(
+      `SELECT m.id, m.premises_id, m.category, m.name, m.sku, m.price, m.cost,
+              m.stock_qty, m.low_stock_at, m.track_stock, m.active,
+              p.code AS premises_code,
+              CASE WHEN m.track_stock = 1 AND m.stock_qty <= m.low_stock_at THEN 1 ELSE 0 END AS low
+       FROM menu_items m JOIN premises p ON p.id = m.premises_id
+       WHERE ${s.sql} ORDER BY low DESC, m.name`
+    ).all(...s.params);
+    res.json(rows);
+  });
+
+  app.get('/api/inventory/low', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const s = scopeClause(scope, 'm.premises_id');
+    const rows = db.prepare(
+      `SELECT m.id, m.name, m.sku, m.stock_qty, m.low_stock_at, p.code AS premises_code
+       FROM menu_items m JOIN premises p ON p.id = m.premises_id
+       WHERE ${s.sql} AND m.track_stock = 1 AND m.active = 1 AND m.stock_qty <= m.low_stock_at
+       ORDER BY (m.stock_qty - m.low_stock_at) LIMIT 100`
+    ).all(...s.params);
+    res.json(rows);
+  });
+
+  app.get('/api/inventory/movements', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const s = scopeClause(scope, 'sm.premises_id');
+    const itemId = Number(req.query.item_id);
+    const extra = itemId ? ' AND sm.menu_item_id = ?' : '';
+    const params = itemId ? [...s.params, itemId] : s.params;
+    const rows = db.prepare(
+      `SELECT sm.*, m.name AS item_name FROM stock_movements sm
+       JOIN menu_items m ON m.id = sm.menu_item_id
+       WHERE ${s.sql}${extra} ORDER BY sm.id DESC LIMIT 200`
+    ).all(...params);
+    res.json(rows);
+  });
+
+  app.post('/api/inventory/:id/adjust', requireBackOffice, (req, res) => {
+    const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
+    if (!item) return fail(res, 404, 'Item not found');
+    if (scopeOf(req.user) !== null && Number(item.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That item belongs to another premises');
+    }
+    const b = req.body || {};
+    const delta = Number(b.delta);
+    if (!Number.isFinite(delta) || delta === 0) return fail(res, 400, 'delta must be a non-zero number');
+
+    const balance = money(Math.max(0, Number(item.stock_qty) + delta));
+    db.prepare('UPDATE menu_items SET stock_qty = ?, track_stock = 1 WHERE id = ?').run(balance, item.id);
+    db.prepare(
+      `INSERT INTO stock_movements (premises_id, menu_item_id, delta, balance, reason, reference, user_id, at)
+       VALUES (?,?,?,?,?,?,?,?)`
+    ).run(item.premises_id, item.id, delta, balance,
+      String(b.reason || 'adjustment').slice(0, 40), String(b.reference || '').slice(0, 60) || null,
+      req.user.id, nowISO());
+
+    audit(req.user, 'STOCK_ADJUST', `${item.name} ${delta > 0 ? '+' : ''}${delta} → ${balance}`,
+      undefined, item.premises_id);
+    res.json({ item: db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
+  });
+
+  app.post('/api/inventory/:id/restock', requireBackOffice, (req, res) => {
+    const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
+    if (!item) return fail(res, 404, 'Item not found');
+    if (scopeOf(req.user) !== null && Number(item.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That item belongs to another premises');
+    }
+    const b = req.body || {};
+    const qty = Number(b.qty);
+    if (!(qty > 0)) return fail(res, 400, 'qty must be greater than zero');
+    const unitCost = b.cost !== undefined ? Number(b.cost) : Number(item.cost) || 0;
+
+    const balance = money(Number(item.stock_qty) + qty);
+    db.prepare('UPDATE menu_items SET stock_qty = ?, track_stock = 1, cost = ? WHERE id = ?')
+      .run(balance, money(unitCost), item.id);
+    db.prepare(
+      `INSERT INTO stock_movements (premises_id, menu_item_id, delta, balance, reason, reference, user_id, at)
+       VALUES (?,?,?,?,?,?,?,?)`
+    ).run(item.premises_id, item.id, qty, balance, 'restock',
+      String(b.reference || '').slice(0, 60) || null, req.user.id, nowISO());
+
+    audit(req.user, 'STOCK_RESTOCK', `${item.name} +${qty} → ${balance}`, money(qty * unitCost), item.premises_id);
+    res.json({ item: db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Promotions                                                          */
+  /* ------------------------------------------------------------------ */
+
+  app.get('/api/promotions', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const s = scopeClause(scope, 'pr.premises_id');
+    res.json(db.prepare(
+      `SELECT pr.*, p.code AS premises_code FROM promotions pr
+       JOIN premises p ON p.id = pr.premises_id WHERE ${s.sql} ORDER BY pr.id DESC`
+    ).all(...s.params));
+  });
+
+  app.post('/api/promotions', requireBackOffice, (req, res) => {
+    const b = req.body || {};
+    const pid = resolveScope(req.user, b.premises_id) || req.user.premises_id;
+    if (!pid) return fail(res, 400, 'premises_id required');
+    const code = String(b.code || '').trim().toUpperCase();
+    if (!/^[A-Z0-9-]{2,20}$/.test(code)) return fail(res, 400, 'Code must be 2–20 letters, numbers or dashes');
+    const kind = b.kind === 'fixed' ? 'fixed' : 'percent';
+    const value = Number(b.value);
+    if (!(value > 0)) return fail(res, 400, 'Discount value must be greater than zero');
+    if (kind === 'percent' && value > 100) return fail(res, 400, 'A percentage cannot exceed 100');
+
+    const dupe = db.prepare('SELECT id FROM promotions WHERE premises_id = ? AND UPPER(code) = ?').get(pid, code);
+    if (dupe) return fail(res, 409, 'That code already exists at this premises');
+
+    const info = db.prepare(
+      `INSERT INTO promotions (premises_id, code, label, kind, value, min_spend, starts_at, ends_at,
+        max_uses, uses, active, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,0,1,?)`
+    ).run(pid, code, String(b.label || '').slice(0, 80) || null, kind, value,
+      Math.max(0, Number(b.min_spend) || 0),
+      String(b.starts_at || '').slice(0, 10) || null,
+      String(b.ends_at || '').slice(0, 10) || null,
+      Math.max(0, parseInt(b.max_uses, 10) || 0), nowISO());
+
+    audit(req.user, 'PROMO_CREATE', `${code} ${kind} ${value}`, undefined, pid);
+    res.json({ promotion: db.prepare('SELECT * FROM promotions WHERE id = ?').get(info.lastInsertRowid) });
+  });
+
+  app.patch('/api/promotions/:id', requireBackOffice, (req, res) => {
+    const pr = db.prepare('SELECT * FROM promotions WHERE id = ?').get(Number(req.params.id));
+    if (!pr) return fail(res, 404, 'Promotion not found');
+    if (scopeOf(req.user) !== null && Number(pr.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That promotion belongs to another premises');
+    }
+    const b = req.body || {};
+    db.prepare(
+      `UPDATE promotions SET label = ?, kind = ?, value = ?, min_spend = ?, starts_at = ?,
+        ends_at = ?, max_uses = ?, active = ? WHERE id = ?`
+    ).run(
+      b.label !== undefined ? (String(b.label).slice(0, 80) || null) : pr.label,
+      b.kind === 'fixed' || b.kind === 'percent' ? b.kind : pr.kind,
+      b.value !== undefined ? Number(b.value) : pr.value,
+      b.min_spend !== undefined ? Math.max(0, Number(b.min_spend) || 0) : pr.min_spend,
+      b.starts_at !== undefined ? (String(b.starts_at).slice(0, 10) || null) : pr.starts_at,
+      b.ends_at !== undefined ? (String(b.ends_at).slice(0, 10) || null) : pr.ends_at,
+      b.max_uses !== undefined ? Math.max(0, parseInt(b.max_uses, 10) || 0) : pr.max_uses,
+      b.active !== undefined ? (b.active ? 1 : 0) : pr.active,
+      pr.id
+    );
+    res.json({ promotion: db.prepare('SELECT * FROM promotions WHERE id = ?').get(pr.id) });
+  });
+
+  app.delete('/api/promotions/:id', requireBackOffice, (req, res) => {
+    const pr = db.prepare('SELECT * FROM promotions WHERE id = ?').get(Number(req.params.id));
+    if (!pr) return fail(res, 404, 'Promotion not found');
+    if (scopeOf(req.user) !== null && Number(pr.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That promotion belongs to another premises');
+    }
+    db.prepare('DELETE FROM promotions WHERE id = ?').run(pr.id);
+    audit(req.user, 'PROMO_DELETE', pr.code, undefined, pr.premises_id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/promotions/validate', requireRole('operator'), (req, res) => {
+    const b = req.body || {};
+    const promo = activePromo(req.user.premises_id, b.code || '');
+    if (!promo) return fail(res, 404, 'That code is not valid here');
+    const subtotal = money(Number(b.subtotal) || 0);
+    if (promo.min_spend > 0 && subtotal < promo.min_spend) {
+      return fail(res, 400, `Spend at least ${money(promo.min_spend).toFixed(2)} to use ${promo.code}`);
+    }
+    const amount = promo.kind === 'percent'
+      ? money(subtotal * promo.value / 100) : money(promo.value);
+    res.json({ promotion: promo, discount: Math.min(amount, subtotal) });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Cash control: movements, X-report, Z-report                         */
+  /* ------------------------------------------------------------------ */
+
+  function openShift(user) {
+    return db.prepare(
+      `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
+    ).get(user.id);
+  }
+
+  function shiftTotals(shift) {
+    const orders = db.prepare(
+      `SELECT * FROM orders WHERE shift_id = ? AND status != 'void'`
+    ).all(shift.id);
+    const gross = money(orders.reduce((s, o) => s + Number(o.total), 0));
+    const refunds = money(orders.reduce((s, o) => s + Number(o.refunded || 0), 0));
+    const tax = money(orders.reduce((s, o) => s + Number(o.tax_amount || 0), 0));
+    const service = money(orders.reduce((s, o) => s + Number(o.service_charge || 0), 0));
+    const discounts = money(orders.reduce((s, o) => s + Number(o.discount || 0), 0));
+    const cost = money(orders.reduce((s, o) => s + Number(o.cost_total || 0), 0));
+
+    const byMethod = db.prepare(
+      `SELECT op.method, SUM(op.amount) AS amount, COUNT(*) AS n
+       FROM order_payments op JOIN orders o ON o.id = op.order_id
+       WHERE o.shift_id = ? AND o.status != 'void' GROUP BY op.method`
+    ).all(shift.id);
+
+    const cashSales = money(byMethod.filter((m) => m.method === 'cash')
+      .reduce((s, m) => s + Number(m.amount), 0));
+
+    const moves = db.prepare('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id').all(shift.id);
+    const cashIn = money(moves.filter((m) => m.kind === 'in').reduce((s, m) => s + Number(m.amount), 0));
+    const cashOut = money(moves.filter((m) => m.kind === 'out' || m.kind === 'pickup')
+      .reduce((s, m) => s + Number(m.amount), 0));
+
+    const expected = money(Number(shift.opening_float) + cashSales + cashIn - cashOut - refunds);
+
+    return {
+      orders: orders.length,
+      gross, refunds, net: money(gross - refunds), tax, service, discounts, cost,
+      margin: money(gross - refunds - cost),
+      byMethod, cashSales, cashIn, cashOut, expected,
+      movements: moves,
+      average: orders.length ? money(gross / orders.length) : 0
+    };
+  }
+
+  app.get('/api/cash/current', requireRole('operator', 'manager', 'admin'), (req, res) => {
+    const shift = openShift(req.user);
+    if (!shift) return res.json({ shift: null });
+    res.json({ shift, totals: shiftTotals(shift) });
+  });
+
+  app.post('/api/cash/movement', requireRole('operator', 'manager', 'admin'), (req, res) => {
+    const shift = openShift(req.user);
+    if (!shift) return fail(res, 409, 'No open shift');
+    const b = req.body || {};
+    const kind = ['in', 'out', 'pickup'].includes(b.kind) ? b.kind : 'out';
+    const amount = money(Number(b.amount));
+    if (!(amount > 0)) return fail(res, 400, 'Amount must be greater than zero');
+
+    db.prepare(
+      `INSERT INTO cash_movements (shift_id, premises_id, kind, amount, reason, user_id, at)
+       VALUES (?,?,?,?,?,?,?)`
+    ).run(shift.id, shift.premises_id, kind, amount,
+      String(b.reason || '').slice(0, 120) || null, req.user.id, nowISO());
+
+    audit(req.user, 'CASH_' + kind.toUpperCase(), `${amount.toFixed(2)} ${b.reason || ''}`.trim(), amount);
+    res.json({ totals: shiftTotals(shift) });
+  });
+
+  app.get('/api/cash/x-report', requireRole('operator', 'manager', 'admin'), (req, res) => {
+    const shift = openShift(req.user);
+    if (!shift) return fail(res, 409, 'No open shift');
+    res.json({ shift, totals: shiftTotals(shift), kind: 'X' });
+  });
+
+  app.get('/api/cash/z-report', requireBackOffice, (req, res) => {
+    const id = Number(req.query.shift_id);
+    const shift = id
+      ? db.prepare('SELECT * FROM shifts WHERE id = ?').get(id)
+      : db.prepare(
+        `SELECT * FROM shifts WHERE premises_id = ? AND status = 'closed' ORDER BY id DESC LIMIT 1`
+      ).get(Number(req.user.premises_id));
+    if (!shift) return fail(res, 404, 'No shift found');
+    if (scopeOf(req.user) !== null && Number(shift.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That shift belongs to another premises');
+    }
+    res.json({ shift, totals: shiftTotals(shift), kind: 'Z' });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Time clock                                                          */
+  /* ------------------------------------------------------------------ */
+
+  app.post('/api/clock/in', requireAuth, (req, res) => {
+    if (!req.user.premises_id) return fail(res, 400, 'Admins do not clock in');
+    const open = db.prepare(
+      'SELECT * FROM time_clock WHERE user_id = ? AND clock_out IS NULL ORDER BY id DESC LIMIT 1'
+    ).get(req.user.id);
+    if (open) return fail(res, 409, 'You are already clocked in');
+    const info = db.prepare(
+      'INSERT INTO time_clock (premises_id, user_id, clock_in, biz_date) VALUES (?,?,?,?)'
+    ).run(req.user.premises_id, req.user.id, nowISO(), bizDate());
+    audit(req.user, 'CLOCK_IN', req.user.username);
+    res.json({ entry: db.prepare('SELECT * FROM time_clock WHERE id = ?').get(info.lastInsertRowid) });
+  });
+
+  app.post('/api/clock/out', requireAuth, (req, res) => {
+    const open = db.prepare(
+      'SELECT * FROM time_clock WHERE user_id = ? AND clock_out IS NULL ORDER BY id DESC LIMIT 1'
+    ).get(req.user.id);
+    if (!open) return fail(res, 409, 'You are not clocked in');
+    const now = new Date();
+    const minutes = Math.max(0, Math.round((now - new Date(open.clock_in)) / 60000));
+    db.prepare('UPDATE time_clock SET clock_out = ?, minutes = ? WHERE id = ?')
+      .run(now.toISOString(), minutes, open.id);
+    audit(req.user, 'CLOCK_OUT', `${req.user.username} ${minutes} min`);
+    res.json({ entry: db.prepare('SELECT * FROM time_clock WHERE id = ?').get(open.id) });
+  });
+
+  app.get('/api/clock/today', requireRole('operator', 'kitchen', 'manager', 'admin'), (req, res) => {
+    const rows = db.prepare(
+      `SELECT tc.*, u.full_name, u.role FROM time_clock tc JOIN users u ON u.id = tc.user_id
+       WHERE tc.premises_id = ? AND tc.biz_date = ? ORDER BY tc.id DESC`
+    ).all(req.user.premises_id, bizDate());
+    const mine = rows.find((r) => r.user_id === req.user.id && !r.clock_out) || null;
+    res.json({ rows, open: mine });
+  });
+
+  app.get('/api/clock/history', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const s = scopeClause(scope, 'tc.premises_id');
+    const rows = db.prepare(
+      `SELECT tc.*, u.full_name, u.role FROM time_clock tc JOIN users u ON u.id = tc.user_id
+       WHERE ${s.sql} ORDER BY tc.id DESC LIMIT 300`
+    ).all(...s.params);
+    res.json(rows);
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Advanced tiles + reports                                            */
+  /* ------------------------------------------------------------------ */
+
+  function daySeries(scope, days) {
+    const today = bizDate();
+    const from = isoAddDays(today, -(days - 1));
+    const s = scopeClause(scope, 'premises_id');
+    const rows = db.prepare(
+      `SELECT biz_date, SUM(total - COALESCE(refunded,0)) AS gross, COUNT(*) AS orders
+       FROM orders WHERE ${s.sql} AND biz_date >= ? AND status != 'void'
+       GROUP BY biz_date`
+    ).all(...s.params, from);
+    const map = new Map(rows.map((r) => [r.biz_date, r]));
+    const out = [];
+    for (let i = 0; i < days; i++) {
+      const d = isoAddDays(from, i);
+      const r = map.get(d);
+      out.push({ date: d, gross: money(r ? r.gross : 0), orders: r ? r.orders : 0 });
+    }
+    return out;
+  }
+
+  function pctDelta(now, before) {
+    if (!before) return now > 0 ? 100 : 0;
+    return money(((now - before) / before) * 100);
+  }
+
+  app.get('/api/insights/tiles', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const s = scopeClause(scope, 'premises_id');
+    const today = bizDate();
+    const yesterday = isoAddDays(today, -1);
+
+    const dayStat = (d) => db.prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS gross,
+              COALESCE(SUM(refunded),0) AS refunds, COALESCE(SUM(discount),0) AS disc,
+              COALESCE(SUM(tax_amount),0) AS tax, COALESCE(SUM(cost_total),0) AS cost
+       FROM orders WHERE ${s.sql} AND biz_date = ? AND status != 'void'`
+    ).get(...s.params, d);
+
+    const t = dayStat(today);
+    const y = dayStat(yesterday);
+    const series = daySeries(scope, 14);
+    const spark7 = series.slice(-7).map((r) => r.gross);
+
+    const lowStock = db.prepare(
+      `SELECT COUNT(*) AS c FROM menu_items m WHERE ${scopeClause(scope, 'm.premises_id').sql}
+       AND m.track_stock = 1 AND m.active = 1 AND m.stock_qty <= m.low_stock_at`
+    ).get(...scopeClause(scope, 'm.premises_id').params).c;
+
+    const customers = db.prepare(
+      `SELECT COUNT(*) AS c FROM customers WHERE ${s.sql}`
+    ).get(...s.params).c;
+
+    const onDuty = db.prepare(
+      `SELECT COUNT(*) AS c FROM time_clock tc WHERE ${scopeClause(scope, 'tc.premises_id').sql}
+       AND tc.clock_out IS NULL`
+    ).get(...scopeClause(scope, 'tc.premises_id').params).c;
+
+    const openShifts = db.prepare(
+      `SELECT COUNT(*) AS c FROM shifts WHERE ${s.sql} AND status = 'open'`
+    ).get(...s.params).c;
+
+    const topCat = db.prepare(
+      `SELECT m.category AS cat, SUM(oi.line_total) AS amount
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       JOIN menu_items m ON m.id = oi.menu_item_id
+       WHERE ${scopeClause(scope, 'o.premises_id').sql} AND o.biz_date = ? AND o.status != 'void'
+       GROUP BY m.category ORDER BY amount DESC LIMIT 1`
+    ).get(...scopeClause(scope, 'o.premises_id').params, today);
+
+    const payMix = db.prepare(
+      `SELECT op.method, SUM(op.amount) AS amount FROM order_payments op
+       JOIN orders o ON o.id = op.order_id
+       WHERE ${scopeClause(scope, 'o.premises_id').sql} AND o.biz_date = ? AND o.status != 'void'
+       GROUP BY op.method ORDER BY amount DESC`
+    ).all(...scopeClause(scope, 'o.premises_id').params, today);
+
+    const typeMix = db.prepare(
+      `SELECT order_type, COUNT(*) AS n, SUM(total) AS amount FROM orders
+       WHERE ${s.sql} AND biz_date = ? AND status != 'void' GROUP BY order_type`
+    ).all(...s.params, today);
+
+    const tiles = [
+      {
+        key: 'gross', label: 'Gross sales', icon: '💰', accent: 'brand',
+        value: money(t.gross), display: money(t.gross).toFixed(2),
+        delta: pctDelta(t.gross, y.gross), spark: spark7,
+        hint: `${t.n} sale${t.n === 1 ? '' : 's'} today`
+      },
+      {
+        key: 'net', label: 'Net after refunds', icon: '🧾', accent: 'ok',
+        value: money(t.gross - t.refunds), display: money(t.gross - t.refunds).toFixed(2),
+        delta: pctDelta(t.gross - t.refunds, y.gross - y.refunds), spark: spark7,
+        hint: `${money(t.refunds).toFixed(2)} refunded`
+      },
+      {
+        key: 'ticket', label: 'Average ticket', icon: '📊', accent: 'info',
+        value: t.n ? money(t.gross / t.n) : 0,
+        display: (t.n ? money(t.gross / t.n) : 0).toFixed(2),
+        delta: pctDelta(t.n ? t.gross / t.n : 0, y.n ? y.gross / y.n : 0),
+        spark: series.slice(-7).map((r) => (r.orders ? money(r.gross / r.orders) : 0)),
+        hint: `yesterday ${(y.n ? money(y.gross / y.n) : 0).toFixed(2)}`
+      },
+      {
+        key: 'margin', label: 'Gross margin', icon: '📈', accent: 'ok',
+        value: money(t.gross - t.refunds - t.cost),
+        display: money(t.gross - t.refunds - t.cost).toFixed(2),
+        delta: pctDelta(t.gross - t.refunds - t.cost, y.gross - y.refunds - y.cost),
+        spark: series.slice(-7).map((r) => r.gross),
+        hint: `cost of goods ${money(t.cost).toFixed(2)}`
+      },
+      {
+        key: 'discount', label: 'Discounts given', icon: '🏷️', accent: 'warn',
+        value: money(t.disc), display: money(t.disc).toFixed(2),
+        delta: pctDelta(t.disc, y.disc), spark: series.slice(-7).map(() => 0),
+        hint: `${t.gross ? money((t.disc / t.gross) * 100).toFixed(1) : '0.0'}% of sales`
+      },
+      {
+        key: 'tax', label: 'Tax collected', icon: '🏛️', accent: 'info',
+        value: money(t.tax), display: money(t.tax).toFixed(2),
+        delta: pctDelta(t.tax, y.tax), spark: series.slice(-7).map(() => 0),
+        hint: 'to remit'
+      },
+      {
+        key: 'tills', label: 'Open tills', icon: '🖥️', accent: 'brand',
+        value: openShifts, display: String(openShifts),
+        delta: 0, spark: [], hint: `${onDuty} staff clocked in`
+      },
+      {
+        key: 'lowstock', label: 'Low stock', icon: '📦', accent: lowStock ? 'bad' : 'ok',
+        value: lowStock, display: String(lowStock),
+        delta: 0, spark: [], hint: lowStock ? 'needs restocking' : 'all healthy'
+      },
+      {
+        key: 'customers', label: 'Customers', icon: '👥', accent: 'info',
+        value: customers, display: String(customers),
+        delta: 0, spark: [], hint: 'on the loyalty book'
+      },
+      {
+        key: 'topcat', label: 'Top category', icon: '⭐', accent: 'warn',
+        value: topCat ? topCat.amount : 0,
+        display: topCat ? topCat.cat : '—',
+        delta: 0, spark: [], hint: topCat ? money(topCat.amount).toFixed(2) + ' today' : 'no sales yet'
+      }
+    ];
+
+    res.json({
+      scope: scope === null ? 'group' : 'premises',
+      premises_id: scope,
+      business_date: today,
+      tiles,
+      series,
+      payment_mix: payMix,
+      order_type_mix: typeMix,
+      low_stock: lowStock,
+      staff_on_duty: onDuty,
+      currency_symbol: (premisesById(scope) || {}).currency_symbol || '$'
+    });
+  });
+
+  app.get('/api/insights/reports', requireBackOffice, (req, res) => {
+    const scope = resolveScope(req.user, req.query.premises_id);
+    const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 30));
+    const from = isoAddDays(bizDate(), -(days - 1));
+    const s = scopeClause(scope, 'o.premises_id');
+    const p = s.params;
+
+    const byCategory = db.prepare(
+      `SELECT m.category AS label, SUM(oi.line_total) AS amount, SUM(oi.qty) AS qty
+       FROM order_items oi JOIN orders o ON o.id = oi.order_id
+       JOIN menu_items m ON m.id = oi.menu_item_id
+       WHERE ${s.sql} AND o.biz_date >= ? AND o.status != 'void'
+       GROUP BY m.category ORDER BY amount DESC`
+    ).all(...p, from);
+
+    const byStaff = db.prepare(
+      `SELECT u.full_name AS label, COUNT(*) AS orders, SUM(o.total) AS amount
+       FROM orders o JOIN users u ON u.id = o.operator_id
+       WHERE ${s.sql} AND o.biz_date >= ? AND o.status != 'void'
+       GROUP BY u.id ORDER BY amount DESC`
+    ).all(...p, from);
+
+    const byProduct = db.prepare(
+      `SELECT oi.name AS label, SUM(oi.qty) AS qty, SUM(oi.line_total) AS amount,
+              SUM(COALESCE(m.cost,0) * oi.qty) AS cost
+       FROM order_items oi JOIN orders o ON o.id = oi.order_id
+       LEFT JOIN menu_items m ON m.id = oi.menu_item_id
+       WHERE ${s.sql} AND o.biz_date >= ? AND o.status != 'void'
+       GROUP BY oi.name ORDER BY amount DESC LIMIT 40`
+    ).all(...p, from).map((r) => ({
+      ...r,
+      margin: money(r.amount - r.cost),
+      margin_pct: r.amount ? money(((r.amount - r.cost) / r.amount) * 100) : 0
+    }));
+
+    const byHour = db.prepare(
+      `SELECT biz_hour AS hour, COUNT(*) AS orders, SUM(total) AS amount
+       FROM orders WHERE ${s.sql} AND biz_date >= ? AND status != 'void'
+       GROUP BY biz_hour ORDER BY biz_hour`
+    ).all(...p, from);
+
+    const byType = db.prepare(
+      `SELECT order_type AS label, COUNT(*) AS orders, SUM(total) AS amount
+       FROM orders WHERE ${s.sql} AND biz_date >= ? AND status != 'void'
+       GROUP BY order_type ORDER BY amount DESC`
+    ).all(...p, from);
+
+    const byPremises = scope === null ? db.prepare(
+      `SELECT p.code AS label, p.name, COUNT(o.id) AS orders, COALESCE(SUM(o.total),0) AS amount
+       FROM premises p LEFT JOIN orders o ON o.premises_id = p.id AND o.biz_date >= ? AND o.status != 'void'
+       GROUP BY p.id ORDER BY amount DESC`
+    ).all(from) : [];
+
+    res.json({
+      days, from, to: bizDate(),
+      by_category: byCategory,
+      by_staff: byStaff,
+      by_product: byProduct,
+      by_hour: byHour,
+      by_type: byType,
+      by_premises: byPremises
+    });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Integrations: API keys + webhooks                                   */
+  /* ------------------------------------------------------------------ */
+
+  app.get('/api/admin/api-keys', requireAdmin, (req, res) => {
+    res.json(db.prepare(
+      'SELECT id, premises_id, label, prefix, active, created_at, last_used FROM api_keys ORDER BY id DESC'
+    ).all());
+  });
+
+  app.post('/api/admin/api-keys', requireAdmin, (req, res) => {
+    const b = req.body || {};
+    const label = String(b.label || '').trim();
+    if (!label) return fail(res, 400, 'A label is required');
+    const raw = 'til_' + crypto.randomBytes(24).toString('hex');
+    const prefix = raw.slice(0, 12);
+    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    const info = db.prepare(
+      'INSERT INTO api_keys (premises_id, label, prefix, key_hash, active, created_at) VALUES (?,?,?,?,1,?)'
+    ).run(b.premises_id ? Number(b.premises_id) : null, label, prefix, hash, nowISO());
+    audit(req.user, 'APIKEY_CREATE', label);
+    // The raw key is shown exactly once.
+    res.json({ id: info.lastInsertRowid, key: raw, label, prefix });
+  });
+
+  app.delete('/api/admin/api-keys/:id', requireAdmin, (req, res) => {
+    db.prepare('DELETE FROM api_keys WHERE id = ?').run(Number(req.params.id));
+    audit(req.user, 'APIKEY_DELETE', String(req.params.id));
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/webhooks', requireAdmin, (req, res) => {
+    res.json(db.prepare('SELECT * FROM webhooks ORDER BY id DESC').all());
+  });
+
+  app.post('/api/admin/webhooks', requireAdmin, (req, res) => {
+    const b = req.body || {};
+    const url = String(b.url || '').trim();
+    if (!/^https?:\/\/.+/.test(url)) return fail(res, 400, 'A valid http(s) URL is required');
+    const events = Array.isArray(b.events) && b.events.length ? b.events.join(',') : 'sale';
+    const info = db.prepare(
+      'INSERT INTO webhooks (premises_id, url, events, secret, active, created_at) VALUES (?,?,?,?,1,?)'
+    ).run(b.premises_id ? Number(b.premises_id) : null, url, events,
+      String(b.secret || '') || null, nowISO());
+    audit(req.user, 'WEBHOOK_CREATE', url);
+    res.json({ webhook: db.prepare('SELECT * FROM webhooks WHERE id = ?').get(info.lastInsertRowid) });
+  });
+
+  app.delete('/api/admin/webhooks/:id', requireAdmin, (req, res) => {
+    db.prepare('DELETE FROM webhooks WHERE id = ?').run(Number(req.params.id));
+    res.json({ ok: true });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Read-only public API (X-API-Key)                                    */
+  /* ------------------------------------------------------------------ */
+
+  function apiKeyScope(req) {
+    const raw = String(req.headers['x-api-key'] || '').trim();
+    if (!raw) return null;
+    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    const row = db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND active = 1').get(hash);
+    if (!row) return null;
+    db.prepare('UPDATE api_keys SET last_used = ? WHERE id = ?').run(nowISO(), row.id);
+    return row.premises_id === null ? null : Number(row.premises_id);
+  }
+
+  app.get('/api/v1/sales', (req, res) => {
+    const raw = String(req.headers['x-api-key'] || '').trim();
+    if (!raw) return fail(res, 401, 'X-API-Key header required');
+    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    const key = db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND active = 1').get(hash);
+    if (!key) return fail(res, 401, 'Invalid API key');
+    db.prepare('UPDATE api_keys SET last_used = ? WHERE id = ?').run(nowISO(), key.id);
+
+    const scope = key.premises_id === null ? null : Number(key.premises_id);
+    const s = scopeClause(scope, 'premises_id');
+    const date = String(req.query.date || bizDate());
+    const rows = db.prepare(
+      `SELECT ref, biz_date, order_type, subtotal, discount, tax_amount, service_charge,
+              total, refunded, payment_method, created_at
+       FROM orders WHERE ${s.sql} AND biz_date = ? AND status != 'void' ORDER BY id`
+    ).all(...s.params, date);
+    res.json({ date, scope: scope === null ? 'group' : scope, count: rows.length, sales: rows });
+  });
+
+  app.get('/api/v1/stock', (req, res) => {
+    const raw = String(req.headers['x-api-key'] || '').trim();
+    if (!raw) return fail(res, 401, 'X-API-Key header required');
+    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    const key = db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND active = 1').get(hash);
+    if (!key) return fail(res, 401, 'Invalid API key');
+    const scope = key.premises_id === null ? null : Number(key.premises_id);
+    const s = scopeClause(scope, 'premises_id');
+    res.json(db.prepare(
+      `SELECT id, name, sku, stock_qty, low_stock_at FROM menu_items
+       WHERE ${s.sql} AND track_stock = 1 ORDER BY name`
+    ).all(...s.params));
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Menu item stock fields on create/edit                               */
+  /* ------------------------------------------------------------------ */
+
+  app.patch('/api/manage/menu/:id/stock', requireBackOffice, (req, res) => {
+    const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
+    if (!item) return fail(res, 404, 'Item not found');
+    if (scopeOf(req.user) !== null && Number(item.premises_id) !== Number(req.user.premises_id)) {
+      return fail(res, 403, 'That item belongs to another premises');
+    }
+    const b = req.body || {};
+    db.prepare(
+      `UPDATE menu_items SET sku = ?, cost = ?, stock_qty = ?, low_stock_at = ?, track_stock = ?
+       WHERE id = ?`
+    ).run(
+      b.sku !== undefined ? (String(b.sku).trim() || null) : item.sku,
+      b.cost !== undefined ? money(Number(b.cost) || 0) : item.cost,
+      b.stock_qty !== undefined ? Number(b.stock_qty) : item.stock_qty,
+      b.low_stock_at !== undefined ? Number(b.low_stock_at) : item.low_stock_at,
+      b.track_stock !== undefined ? (b.track_stock ? 1 : 0) : item.track_stock,
+      item.id
+    );
+    res.json({ item: db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
+  });
+};
