@@ -191,6 +191,25 @@ module.exports = function register(app, ctx) {
 
     /* ------------------------------ discounts ------------------------ */
     let discount = money(Math.max(0, Number(b.discount) || 0));
+
+    /* v6 dynamic pricing: daypart / happy-hour / member rules resolved
+       server-side against the business clock, so the till cannot invent a
+       price and the manager can see exactly which rule gave money away. */
+    let pricing = { discount: 0, rules: [], price_rule_id: null, lines: [] };
+    if (app.locals.til6) {
+      try {
+        pricing = app.locals.til6.priceAdjustment(req.user.premises_id, lines.map((l) => ({
+          menu_item_id: l.menu.id,
+          category: l.menu.category,
+          price: Number(l.menu.price) || 0,
+          qty: l.qty
+        })));
+        if (pricing.discount > 0) discount = money(discount + pricing.discount);
+      } catch (e) {
+        console.error('[til] price rules failed:', e.message);
+      }
+    }
+
     let promo = null;
     if (b.promo_code) {
       promo = activePromo(req.user.premises_id, b.promo_code);
@@ -376,10 +395,26 @@ module.exports = function register(app, ctx) {
       ref, total, order_type: orderType, items: orderItems.length, method
     });
 
+    /* v6: fiscal number, live broadcast and the digital-receipt outbox. */
+    let fiscalNo = null;
+    if (app.locals.til6) {
+      try {
+        const hook = app.locals.til6.afterSale({
+          orderId, user: req.user, premises, ref, total, method, pricing
+        });
+        fiscalNo = hook ? hook.fiscal_no : null;
+      } catch (e) {
+        console.error('[til] v6 afterSale hook failed:', e.message);
+      }
+    }
+
     res.json({
-      order, items: orderItems, payments: orderPayments,
+      order: db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId),
+      items: orderItems, payments: orderPayments,
       change_due: change,
       invoice_url: `/invoice/${invoiceToken}`,
+      fiscal_no: fiscalNo,
+      pricing: pricing.discount > 0 ? { saving: pricing.discount, rules: pricing.rules } : null,
       loyalty: customer ? { earned: loyaltyEarned, redeemed: loyaltyRedeemed } : null
     });
   });
@@ -413,6 +448,11 @@ module.exports = function register(app, ctx) {
       (req.body && req.body.reason ? ` — ${String(req.body.reason).slice(0, 120)}` : ''), amount);
 
     fireWebhooks(order.premises_id, 'refund', { ref: order.ref, amount, full });
+    if (app.locals.til6) {
+      app.locals.til6.events.emit('refund', {
+        ref: order.ref, amount, full, by: req.user.username
+      }, { premises_id: order.premises_id, actor: req.user.username, amount, ref: order.ref });
+    }
 
     res.json({ order: db.prepare('SELECT * FROM orders WHERE id = ?').get(id) });
   });

@@ -17,7 +17,7 @@ db.pragma('foreign_keys = ON');
 /* yet, and v1 shipped demo premises that must not survive).           */
 /* ------------------------------------------------------------------ */
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 6;
 const REBUILD_BELOW = 2; // v1 shipped demo premises that must not survive
 const currentVersion = db.pragma('user_version', { simple: true });
 
@@ -253,5 +253,18 @@ require('./schema4').migrate(db, {
 
 /* v4 -> v5 is additive: procurement, offline sync keys and brand logos. */
 require('./schema5').migrate(db);
+
+/* v5 -> v6 is additive: recipes, counts, price rules, devices, risk,
+   notification outbox, fiscal numbering and the audit hash chain. */
+require('./schema6').migrate(db);
+
+/* Rows written before v6 have no chain hash. Chain them now, in id order,
+   so /api/compliance/audit-verify can vouch for the whole history. */
+try {
+  const chained = require('./chain').backfill(db);
+  if (chained) console.log(`[til] audit chain backfilled for ${chained} existing row(s)`);
+} catch (e) {
+  console.error('[til] audit chain backfill failed:', e.message);
+}
 
 module.exports = { db, DB_PATH, MENU_TEMPLATES, BRANDS, SCHEMA_VERSION };

@@ -10,6 +10,11 @@ const {
   nowISO, bizDate, bizHour, makeSalt, hashSecret, verifySecret,
   uid, parseCookies, money, TZ, contrastText
 } = require('./helpers');
+const { createHub } = require('./events');
+const auditChain = require('./chain');
+
+/* v6: one live hub for the whole process. */
+const liveHub = createHub();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -136,12 +141,25 @@ function ownsPremises(user, premisesId) {
   return Number(user.premises_id) === Number(premisesId);
 }
 
+/* v6: every audit row is chained to the one before it (sha256), so the log
+   cannot be quietly rewritten. See server/chain.js and /api/compliance. */
 function audit(user, action, detail, amount, premisesId) {
-  db.prepare(`INSERT INTO audit_log (at, user_id, username, premises_id, action, detail, amount)
-              VALUES (?,?,?,?,?,?,?)`)
-    .run(nowISO(), user ? user.id : null, user ? user.username : null,
-         premisesId !== undefined ? premisesId : (user ? user.premises_id : null),
-         action, detail || null, amount === undefined ? null : amount);
+  const row = {
+    at: nowISO(),
+    user_id: user ? user.id : null,
+    username: user ? user.username : null,
+    premises_id: premisesId !== undefined ? premisesId : (user ? user.premises_id : null),
+    action,
+    detail: detail || null,
+    amount: amount === undefined ? null : amount
+  };
+  try {
+    return auditChain.append(db, row);
+  } catch (e) {
+    // Never let a logging failure break a sale.
+    console.error('[til] audit chain append failed:', e.message);
+    return null;
+  }
 }
 
 function fail(res, code, msg) { return res.status(code).json({ error: msg }); }
@@ -156,10 +174,18 @@ app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
     app: 'Ntando Till — Till Operator System',
-    version: 3,
+    version: 6,
+    release: '2027 readiness',
+    schema: 6,
+    modules: [
+      'live-sse', 'forecasting', 'risk-engine', 'recipes', 'variance',
+      'stock-counts', 'audit-chain', 'fiscal-numbering', 'devices',
+      'price-rules', 'notifications'
+    ],
     by: 'NK-Mods x Ntandomods',
     timezone: TZ,
-    businessDate: bizDate()
+    businessDate: bizDate(),
+    live_clients: liveHub.stats().clients
   });
 });
 
@@ -587,6 +613,10 @@ app.patch('/api/kitchen/orders/:id', requireRole('kitchen', 'manager', 'admin'),
 
   db.prepare('UPDATE orders SET kitchen_status = ? WHERE id = ?').run(status, id);
   audit(req.user, 'KITCHEN_STATUS', `${order.ref} -> ${status}`, undefined, order.premises_id);
+  liveHub.emit('kitchen', {
+    order_id: id, ref: order.ref, status, total: order.total,
+    by: req.user.full_name || req.user.username
+  }, { premises_id: order.premises_id, actor: req.user.username, ref: order.ref });
   res.json({ ok: true, status });
 });
 
@@ -1107,9 +1137,16 @@ app.post('/api/manage/menu', requireBackOffice, (req, res) => {
   const maxSort = db.prepare('SELECT COALESCE(MAX(sort),0) AS m FROM menu_items WHERE premises_id = ?')
     .get(pid).m;
 
+  const cost = money(Number(b.cost) || 0);
+  const trackStock = b.track_stock ? 1 : 0;
+  const stockQty = Number(b.stock_qty) || 0;
+  const isComponent = b.is_component ? 1 : 0;
+  const sku = b.sku ? String(b.sku).trim().slice(0, 40) : null;
+
   const info = db.prepare(
-    'INSERT INTO menu_items (premises_id, category, name, price, sort) VALUES (?,?,?,?,?)'
-  ).run(pid, category, name, price, maxSort + 1);
+    `INSERT INTO menu_items (premises_id, category, name, price, sort, cost, track_stock, stock_qty, sku, is_component)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`
+  ).run(pid, category, name, price, maxSort + 1, cost, trackStock, stockQty, sku, isComponent);
 
   audit(req.user, 'MENU_ADD', `${name} @ ${price.toFixed(2)}`, price, pid);
   res.json({ item: db.prepare('SELECT * FROM menu_items WHERE id = ?').get(info.lastInsertRowid) });
@@ -1122,14 +1159,20 @@ app.patch('/api/manage/menu/:id', requireBackOffice, (req, res) => {
   if (!ownsPremises(req.user, item.premises_id)) return fail(res, 403, 'Not your premises');
 
   const b = req.body || {};
-  db.prepare('UPDATE menu_items SET name = ?, category = ?, price = ?, active = ? WHERE id = ?')
-    .run(
-      b.name !== undefined ? String(b.name).trim() || item.name : item.name,
-      b.category !== undefined ? String(b.category).trim() || item.category : item.category,
-      b.price !== undefined ? money(Number(b.price)) : item.price,
-      b.active !== undefined ? (b.active ? 1 : 0) : item.active,
-      id
-    );
+  db.prepare(
+    `UPDATE menu_items SET name = ?, category = ?, price = ?, active = ?,
+       cost = ?, track_stock = ?, sku = ?, is_component = ? WHERE id = ?`
+  ).run(
+    b.name !== undefined ? String(b.name).trim() || item.name : item.name,
+    b.category !== undefined ? String(b.category).trim() || item.category : item.category,
+    b.price !== undefined ? money(Number(b.price)) : item.price,
+    b.active !== undefined ? (b.active ? 1 : 0) : item.active,
+    b.cost !== undefined ? money(Number(b.cost) || 0) : (item.cost || 0),
+    b.track_stock !== undefined ? (b.track_stock ? 1 : 0) : (item.track_stock || 0),
+    b.sku !== undefined ? (String(b.sku).trim().slice(0, 40) || null) : item.sku,
+    b.is_component !== undefined ? (b.is_component ? 1 : 0) : (item.is_component || 0),
+    id
+  );
   audit(req.user, 'MENU_UPDATE', `${item.name} updated`, undefined, item.premises_id);
   res.json({ ok: true });
 });
@@ -1314,6 +1357,13 @@ require('./api4')(app, {
 
 require('./api5')(app, {
   db, requireBackOffice, scopeOf, audit, fail, money, bizDate, nowISO
+});
+
+/* v6: live hub, forecasting, risk, recipes, compliance, devices, pricing. */
+require('./api6')(app, {
+  db, requireAuth, requireRole, requireBackOffice, requireAdmin,
+  scopeOf, audit, fail, money, bizDate, nowISO, TZ,
+  events: liveHub
 });
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');

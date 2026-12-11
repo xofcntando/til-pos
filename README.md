@@ -4,6 +4,11 @@
 Pizza Inn, Creamy Inn and Baker's Inn — with a cashier till, a kitchen display, and a
 **concealed back office** for managers and administrators.
 
+**v6 adds the 2027 readiness layer:** a live SSE floor view, weekday-seasonal forecasting with a
+measured error bar, a ten-rule risk engine, recipe bill-of-materials with food cost and shrinkage
+variance, blind stock counts, a tamper-evident audit hash chain, gapless fiscal numbering, a device
+registry, time-of-day price rules and a transactional notification outbox. See §10.
+
 > Built by **NK-Mods x Ntandomods**
 
 ---
@@ -89,6 +94,49 @@ New API: `GET/POST/PATCH /api/procurement/suppliers`, `PATCH /api/procurement/it
 `GET /api/procurement/suggestions|summary`, `GET/POST /api/procurement/orders`,
 `POST /api/procurement/orders/auto`, `POST /api/procurement/orders/:id/send|receive|cancel`,
 `GET /procurement/po/:id` (printable). `POST /api/checkout` now accepts `client_id` and `offline_at`.
+
+### v6 additions — 2027 readiness
+- **Live floor (SSE).** `GET /api/live/stream` pushes sales, refunds, kitchen moves, shift changes,
+  risk hits, device check-ins, stock counts, price changes and queued messages to every back office
+  in the same store. A 200-event replay buffer means a browser that reconnects after a dropped link
+  catches up instead of losing the gap; events are scoped per premises and role. The header shows a
+  pulsing **live** pill and the Intelligence screen carries a rolling feed.
+- **Forecasting with a measured error bar.** A weekday-seasonal model with shrinkage and a damped
+  trend projects units and takings for the next 7 days with 80%/95% bands, plus a **prep list** for
+  tomorrow. The accuracy shown is *backtested* WAPE/MAPE on a 14-day hold-out, not a claimed figure.
+- **Risk engine.** Ten transparent rules (void rate, refund spikes, cash variance, discount abuse,
+  zero-price lines, duplicate bursts, high-value voids, off-hours activity, manual price overrides,
+  no-sale drawer opens) score each store 0–100 with diminishing-returns aggregation. Findings are
+  deduplicated, severitised, and can be acknowledged or dismissed — with the dismissal audited.
+- **Recipes, food cost and margin.** Bill of materials per menu item with yield and wastage, giving
+  real food cost and gross margin, colour-coded against target. A bulk **Components** editor sets
+  unit costs across a store's menu in one pass.
+- **Variance and shrinkage.** Theoretical usage (recipe book × units sold × yield, grossed up for
+  wastage) against actual usage (opening count + purchases − closing count), valued at cost — so
+  the unexplained kilos have a price on them.
+- **Blind stock counts.** Counters see the item and an empty box, never the expected quantity, so a
+  count is an observation rather than a confirmation.
+- **Tamper-evident audit chain.** Every audit row carries `seq`, `prev_hash` and `hash`
+  (`sha256` over the row, seeded from `GENESIS`). Verification reports the first break with its
+  sequence number; administrators can write signed **seals** as checkpoints.
+- **Gapless fiscal numbering.** Sequential per store per fiscal year, issued inside the sale
+  transaction, with a compliance view showing issued ranges against expected counts.
+- **Device registry.** Tills, kitchen boards and back offices check in by heartbeat; stale devices
+  are visible, and renaming or retiring one is audited.
+- **Dynamic price rules.** Day-of-week and time-of-day promotions resolved against the *business*
+  timezone clock, with the applied rule and the saving recorded on the order.
+- **Notification outbox.** Messages are written in the transaction that causes them and delivered
+  afterwards, so a crash between "it happened" and "we told someone" cannot lose the message.
+
+New API: `GET /api/live/stream|recent|stats`, `GET /api/forecast/demand|revenue|prep-list|group`,
+`GET /api/risk/overview|events`, `POST /api/risk/scan`, `PATCH /api/risk/events/:id`,
+`GET/POST/PATCH/DELETE /api/recipes[/:id]`, `GET /api/variance`, `GET/POST /api/stock-counts[/:id]`,
+`GET /api/compliance/audit-verify|fiscal|summary`, `POST /api/compliance/seal`,
+`POST /api/devices/heartbeat`, `GET/PATCH /api/devices[/:id]`,
+`GET/POST/PATCH/DELETE /api/price-rules[/:id]`, `POST /api/price-rules/resolve`,
+`GET /api/notifications`, `POST /api/notifications/:id/sent|retry`, `GET /api/notifications/digest`,
+`GET /api/intelligence/overview`, `GET /api/v6/status`. Managers stay locked to their own premises
+on every one of them.
 
 ### Cross-cutting
 - **Hard premises isolation.** A user is bound to exactly one premises and the *server* — not
@@ -201,13 +249,24 @@ til-pos/
 │   ├── index.js      Express app, all routes, auth, scoping, audit
 │   ├── api5.js       v5 procurement (suppliers, reorder engine, purchase orders)
 │   ├── schema5.js    v5 additive migration
+│   ├── api6.js       v6 API (live, forecast, risk, recipes, counts, compliance, devices,
+│   │                 price rules, notifications)
+│   ├── schema6.js    v6 additive migration (idempotent addColumn)
+│   ├── events.js     SSE hub — scoped fan-out + 200-event replay buffer
+│   ├── forecast.js   weekday-seasonal model, damped trend, backtested WAPE/MAPE
+│   ├── risk.js       ten fraud/anomaly rules, weighted and deduplicated
+│   ├── chain.js      tamper-evident audit hash chain and seals
 │   ├── db.js         Schema, migrations (PRAGMA user_version), brand menu templates
 │   └── helpers.js    Timezone-aware dates, hashing, ids, money rounding
 ├── public/
 │   ├── index.html    All screens in one document
 │   ├── app.js        SPA logic
 │   ├── v5.js / offline.js / sw.js   procurement UI, offline queue, service worker
+│   ├── v6.js         v6 UI: intelligence, recipes/variance/counts, devices, compliance
+│   ├── v6.css        v6 component layer on the theme tokens
 │   └── styles.css    Theme tokens + layout
+├── scripts/
+│   └── smoke-v6.js   end-to-end v6 test (72 assertions)
 ├── render.yaml       Render blueprint (web service + persistent disk)
 └── package.json
 ```
@@ -327,7 +386,205 @@ log matches `git log -1` on your machine.
 
 ---
 
-## 10. API surface
+## 10. The v6 readiness layer
+
+Version 6 is the "2027 readiness" pass. The v5 app was already a solid offline-first till with
+procurement, brands, expenses and per-premises P&L. v6 adds the things a multi-site operator
+actually needs once they have more than a handful of stores and staff they don't personally know:
+a live view of what is happening right now, a forecast that tells the kitchen what to prep
+tomorrow, a recipe book that turns sales into theoretical stock usage, an anomaly detector that
+watches for the classic theft and fraud patterns, and a tamper-evident audit trail that survives
+an argument with an auditor or a tax authority.
+
+Everything here is additive. No existing table was dropped, no existing endpoint changed shape,
+and a v5 database upgrades in place on boot with `PRAGMA user_version` moving from 5 to 6. The
+front end is still a no-build vanilla SPA, and the hard premises isolation that v5 enforced is
+applied to every new route as well.
+
+### 10.1 Live operations
+
+`GET /api/live/stream` is a Server-Sent Events feed. Every meaningful thing the system does —
+a sale, a refund, a kitchen state change, a shift open or close, a risk hit, a device check-in, a
+stock count, a price change, a queued notification — is published to an in-process hub and pushed
+to every connected back office in the same store.
+
+The hub keeps a 200-event ring buffer, so a browser that reconnects after a dropped Wi-Fi link
+replays what it missed using `Last-Event-ID` instead of silently losing the gap. A keep-alive
+comment is written every 25 seconds to stop proxies from closing an idle connection, and the
+stream advertises `retry: 4000` so the browser reconnects on its own. Events are scoped: a manager
+only ever receives events for their own premises, and till-level events are not sent to roles that
+have no business seeing them. `GET /api/live/recent` returns the buffer for a cold page load and
+`GET /api/live/stats` exposes subscriber counts for diagnostics.
+
+In the UI this shows up as a pulsing **live** pill in the back-office header and a rolling feed on
+the Intelligence screen. High and critical risk hits and refunds raise a toast, so a manager
+watching the floor sees a void happen rather than reading about it the next morning.
+
+### 10.2 Demand and revenue forecasting
+
+`server/forecast.js` is a small, dependency-free time-series engine. It fits a multiplicative
+weekday model — Chicken Inn on a Friday is not Chicken Inn on a Tuesday — with shrinkage toward
+the overall mean so that a store with only three weeks of history does not produce a confident
+nonsense number. On top of the seasonal level it applies a damped trend (`phi = 0.85`, slope
+clamped to ±12% of the level per day) so a genuine growth run is respected but a single freak
+Saturday cannot launch the forecast into orbit. It returns 80% and 95% bands rather than a bare
+point estimate.
+
+The important part is that the accuracy figure is **measured, not claimed**. `backtest()` holds
+out the last 14 days, fits on everything before that, and reports WAPE and MAPE on the hold-out.
+The Intelligence screen prints that measured error next to the forecast, so a manager can decide
+how much to trust it. A forecast that says "1,240 units, ±18% (measured WAPE 17.4% over the last
+14 days)" is useful; one that says "1,240 units" is a guess wearing a suit.
+
+| Endpoint | Returns |
+| -------- | ------- |
+| `GET /api/forecast/demand?days=7` | per-item unit forecast with bands, weekday shape, measured error |
+| `GET /api/forecast/revenue?days=7` | takings forecast with bands and backtest |
+| `GET /api/forecast/prep-list` | tomorrow's prep quantities, rounded to sensible units |
+| `GET /api/forecast/group?days=7` | the same forecast rolled up across every store the caller may see |
+
+### 10.3 Risk and anomaly detection
+
+`server/risk.js` scores every store against ten rules and aggregates them into a 0–100 risk
+figure. The rules are deliberately transparent — each one is a SQL query with a stated threshold,
+not a black box — because a manager who is accused of something deserves to see the arithmetic.
+
+| Rule | Weight | What it looks for |
+| ---- | ------ | ----------------- |
+| `void_rate` | 22 | voids as a share of orders above the store's normal |
+| `refund_spike` | 20 | refunds clustered in a short window |
+| `cash_variance` | 20 | shift counts drifting from expected |
+| `discount_abuse` | 18 | discounts applied far more often than peers |
+| `zero_price_lines` | 18 | items rung at zero |
+| `duplicate_burst` | 16 | the same basket rung repeatedly in minutes |
+| `high_void_value` | 16 | a single large void |
+| `off_hours` | 14 | activity outside trading hours |
+| `manual_price_override` | 14 | prices typed over the menu price |
+| `no_sale_drawer` | 12 | drawer opens with no sale attached |
+
+Scores aggregate with diminishing returns: the first hit carries full weight, each subsequent hit
+multiplies by 0.45. That stops a store with one noisy rule from pinning the gauge at 100 while a
+store with five different problems reads lower. Each finding is persisted with a `dedupe_key`
+UNIQUE constraint, so re-scanning the same window does not pile up duplicate alerts, and each has
+a severity derived from its score. Findings can be acknowledged or dismissed through
+`PATCH /api/risk/events/:id`, and dismissal is itself audited.
+
+### 10.4 Recipes, yield and food cost
+
+A recipe (`recipes` + `recipe_lines`) ties a menu item to the components it consumes, with a
+per-line quantity, a yield factor and a wastage percentage. Because v6 also taught
+`POST /api/manage/menu` to persist `cost`, `track_stock`, `sku` and `is_component` — v5 silently
+dropped those fields — a recipe now computes real food cost and gross margin per item, which the
+Recipes screen colour-codes: green above target margin, amber approaching it, red below.
+
+The **Components** modal bulk-edits unit cost, stock tracking and the component flag across a
+store's menu in one pass, because the realistic onboarding path is a manager pasting costs for
+forty items, not opening forty dialogs.
+
+### 10.5 Variance and shrinkage
+
+`GET /api/variance` compares theoretical usage against actual usage for a date window.
+Theoretical usage comes from the recipe book: units sold × line quantity × yield, grossed up by
+wastage. Actual usage is `opening count + purchases − closing count`. The difference is shrinkage,
+valued at component cost.
+
+This is the number that finds the leak nobody admits to. If the recipe book says 25.2 kg of
+component should have been consumed and the counts say 31 kg left the store, 5.8 kg is unaccounted
+for and it now has a price on it.
+
+The endpoint is honest about its own limits. With fewer than two posted counts in the window there
+is no defensible "actual", so it falls back to `basis: "movements"` and returns an explicit
+`basis_note` explaining that the figure is purchase-based rather than count-based. It also reports
+how many sold items have no recipe, so a manager knows the coverage of the analysis rather than
+assuming it is complete.
+
+### 10.6 Blind stock counts
+
+`stock_counts` and `stock_count_lines` implement blind counting. The person counting is shown the
+item and an empty box — never the expected quantity — so the count is an independent observation
+rather than a confirmation of what the system already believes. The expected figure is only
+computed after submission, when the variance is calculated. `shifts.blind_counted` records that a
+shift close used a blind count, and `shifts.closed_by` records who signed it off.
+
+### 10.7 Tamper-evident audit chain
+
+Every audit row now carries `seq`, `prev_hash` and `hash`, where
+`hash = sha256(prev_hash | seq | at | user_id | username | premises_id | action | detail | amount)`
+seeded from a `GENESIS` constant. Changing any field of any historical row breaks the chain from
+that point forward, and `GET /api/compliance/audit-verify` walks the chain and reports the first
+break with its sequence number and the two hashes that disagree.
+
+This was done by replacing the single `audit()` body in `server/index.js` rather than editing call
+sites, so every audit write that already existed in v5 — voids, logins, menu edits, staff changes,
+shift closes — is chained automatically. On boot, `chain.backfill()` hashes any pre-v6 rows that
+predate the chain so an upgraded database is verifiable from its first row.
+
+`POST /api/compliance/seal` (administrator only) writes an `audit_seals` checkpoint. A seal stays
+valid as new rows are appended — that is normal — so verification reports two separate facts:
+`sealed_matches_head` (the seal is still the newest row) and `seal_intact` (the exact row the seal
+signed is still present and unaltered). A seal that has drifted from the head is fine; a seal whose
+signed row has vanished or changed is an incident.
+
+### 10.8 Gapless fiscal numbering
+
+Each premises gets `fiscal_prefix` and `fiscal_start_month`, and every sale is issued a
+`fiscal_no` inside the same transaction that writes the order. Numbers are sequential per store
+per fiscal year with no gaps, because a tax auditor treats a missing invoice number as a missing
+sale. `GET /api/compliance/fiscal` shows the issued range per store per year alongside the expected
+count, so a gap is visible rather than theoretical.
+
+### 10.9 Device registry
+
+Tills, kitchen boards and back-office browsers check in through `POST /api/devices/heartbeat` with
+a device key, name and premises. The Devices screen lists everything that has ever checked in,
+with a green dot for a recent heartbeat and grey for stale, and lets an administrator rename or
+retire a device. This is what makes "which till was that void rung on" an answerable question, and
+it feeds the `off_hours` and `no_sale_drawer` risk rules.
+
+### 10.10 Dynamic price rules
+
+`price_rules` holds time-boxed promotions: a day-of-week bitmask, a start and end time, a
+percentage or fixed adjustment, and a scope. Rules resolve against the **business timezone clock**
+(`Intl.DateTimeFormat` with the configured `TZ`, `Africa/Harare` by default), not the server's UTC
+clock, so a happy-hour that starts at 17:00 starts at 17:00 local. `POST /api/price-rules/resolve`
+returns the effective adjustment for a basket, and each order records the `price_rule_id` that
+applied plus the `price_saving`, so promotional cost is measurable after the fact instead of being
+buried in the discount column.
+
+### 10.11 Notification outbox
+
+`notifications` is a transactional outbox. Anything that needs to leave the system — a daily
+digest, a risk escalation, a low-stock warning — is written to the table inside the transaction
+that caused it, then delivered by a worker. Delivery is therefore at-least-once and survives a
+crash: nothing is lost because the process died between "the thing happened" and "the message was
+sent". `POST /api/notifications/:id/sent` marks delivery, `POST /api/notifications/:id/retry`
+requeues a failure, and `GET /api/notifications/digest` builds the summary payload.
+
+### 10.12 New tables and columns
+
+New tables: `recipes`, `recipe_lines`, `stock_counts`, `stock_count_lines`, `price_rules`,
+`devices`, `risk_events`, `notifications`, `audit_seals`, `forecast_cache`.
+
+New columns: `menu_items.is_component`; `orders.fiscal_no`, `orders.fiscal_year`,
+`orders.price_rule_id`, `orders.price_saving`; `premises.fiscal_prefix`,
+`premises.fiscal_start_month`, `premises.receipt_channel`, `premises.risk_threshold`;
+`audit_log.seq`, `audit_log.prev_hash`, `audit_log.hash`; `shifts.closed_by`,
+`shifts.blind_counted`.
+
+All of it is applied by `server/schema6.js` through an `addColumn()` helper that checks
+`PRAGMA table_info` first, which makes the migration idempotent — booting twice is a no-op.
+
+### 10.13 What v6 deliberately does not do
+
+It does not claim to be an ERP. It does not do double-entry accounting, it does not integrate with
+a payment terminal, and it does not attempt machine-learning forecasting — the seasonal model is
+chosen because a manager can be shown exactly why it produced its number. The risk engine flags
+patterns for a human to investigate; it does not accuse anyone, and every finding carries the
+query and threshold that produced it so the accusation can be checked.
+
+---
+
+## 11. API surface
 
 All routes are JSON. Authentication is the session cookie.
 
@@ -362,10 +619,29 @@ All routes are JSON. Authentication is the session cookie.
 | GET/POST/PATCH/DELETE | `/api/manage/menu` | manager, admin (scoped) |
 | GET | `/api/invoice/:token` | public |
 | GET | `/invoice/:token` | public — printable 80 mm receipt |
+| GET | `/api/live/stream` | manager, admin (SSE, scoped) |
+| GET | `/api/live/recent`, `/api/live/stats` | manager, admin (scoped) |
+| GET | `/api/forecast/demand|revenue|prep-list` | manager, admin (scoped) |
+| GET | `/api/forecast/group` | admin |
+| GET | `/api/risk/overview|events`, `/api/risk/events/:id` | manager, admin (scoped) |
+| POST | `/api/risk/scan` | manager, admin (scoped) |
+| GET/POST | `/api/recipes`, `PATCH/DELETE /api/recipes/:id` | manager, admin (scoped) |
+| GET | `/api/variance` | manager, admin (scoped) |
+| GET/POST | `/api/stock-counts`, `GET /api/stock-counts/:id` | manager, admin (scoped) |
+| GET | `/api/compliance/audit-verify|fiscal|summary` | manager, admin (scoped) |
+| POST | `/api/compliance/seal` | **admin only** |
+| POST | `/api/devices/heartbeat` | any signed-in |
+| GET/PATCH | `/api/devices`, `/api/devices/:id` | manager, admin (scoped) |
+| GET/POST | `/api/price-rules`, `PATCH/DELETE /api/price-rules/:id` | manager, admin (scoped) |
+| POST | `/api/price-rules/resolve` | operator, manager, admin |
+| GET | `/api/notifications`, `/api/notifications/digest` | manager, admin (scoped) |
+| POST | `/api/notifications/:id/sent|retry` | manager, admin (scoped) |
+| GET | `/api/intelligence/overview` | manager, admin (scoped) |
+| GET | `/api/v6/status` | any signed-in |
 
 ---
 
-## 11. Data model
+## 12. Data model
 
 ```
 premises   id, code (unique), name, brand, city, address, phone, active, created_at
@@ -379,15 +655,31 @@ orders     id, ref, premises_id, shift_id, user_id, subtotal, discount, total,
 order_items id, order_id, menu_item_id, name, price, qty, line_total
 menu_items id, premises_id, category, name, price, active, sort
 sessions   token, user_id, expires_at
-audit_log  id, at, user_id, username, action, detail, premises_id, amount
+audit_log  id, at, user_id, username, action, detail, premises_id, amount,
+           seq, prev_hash, hash
+-- v6 ------------------------------------------------------------------
+recipes    id, premises_id, menu_item_id, name, active, created_at
+recipe_lines id, recipe_id, component_item_id, qty, yield_qty, wastage_pct
+stock_counts id, premises_id, user_id, at, status, note
+stock_count_lines id, stock_count_id, menu_item_id, counted_qty, expected_qty
+price_rules id, premises_id, name, days_mask, start_min, end_min, kind, value,
+           active, starts_on, ends_on
+devices    id, premises_id, device_key (unique), name, kind, last_seen, active
+risk_events id, premises_id, rule, score, severity, detail, dedupe_key (unique),
+           at, status
+notifications id, premises_id, channel, subject, body, status, tries, at, sent_at
+audit_seals id, at, user_id, seq, hash, note
+forecast_cache id, premises_id, kind, key, payload, at
 ```
 
-`PRAGMA user_version` drives migrations. Version 2 is the current schema; a database from an
-older version is dropped and rebuilt on boot (the fake demo premises of v1 are removed this way).
+`PRAGMA user_version` drives migrations. Version 6 is the current schema. Upgrades from v5 are
+**additive and in place** — `server/schema6.js` adds tables and columns behind a
+`PRAGMA table_info` check, so no data is dropped and booting twice is a no-op. A database from
+v1 (the fake demo premises) is still dropped and rebuilt on boot.
 
 ---
 
-## 12. Brand menu templates
+## 13. Brand menu templates
 
 Creating a premises with *pre-load the brand menu template* ticked copies that brand's starter
 menu into the new store so the till is usable immediately. Templates exist for all five brands:
@@ -404,7 +696,7 @@ Every item can then be edited, hidden or deleted per store from **Menu**.
 
 ---
 
-## 13. Verification
+## 14. Verification
 
 The build has been exercised end to end:
 
@@ -419,9 +711,44 @@ The build has been exercised end to end:
   reach the back office or the kitchen board.
 - A fresh clone installed and booted on a clean machine to confirm the Render path.
 
+### v6 automated smoke test
+
+`scripts/smoke-v6.js` drives the whole v6 surface against a running server over HTTP and asserts
+**72 checks**:
+
+```
+cd til-pos
+PORT=3100 node server/index.js &
+BASE=http://localhost:3100 node scripts/smoke-v6.js
+```
+
+It boots against a **fresh database**, then exercises: login and role setup; a sale that must
+receive a gapless `fiscal_no`; recipe creation with a component and a yield/wastage line; the
+computed food cost and margin; a blind stock count that must not leak expected quantities; variance
+theoretical-vs-actual arithmetic (`12 units × 2 portions × 1.05 wastage = 25.2`); a risk scan that
+must produce deduplicated findings; audit-chain verification that must report an intact chain and a
+valid seal; price-rule resolution against the business clock; device heartbeat and registry;
+notification enqueue, mark-sent and retry; the SSE replay buffer and hub stats; and the intelligence
+roll-up.
+
+The final block is the one that matters most — six **premises isolation** assertions confirming that
+a manager cannot forecast, read recipes, list devices, read variance, seal the chain, or set a price
+for another store. Result on a clean database:
+
+```
+==============================================================
+  72 passed, 0 failed
+==============================================================
+```
+
+The v6 screens were also driven in a real browser: sign-in through the concealed back-office form,
+then Intelligence, Recipes & variance, Devices and Compliance, plus the recipe, blind-count and
+components modals — all rendering correctly against the Midnight theme with the watermark, the
+"2027 readiness" nav group, a populated live feed and the live event pill.
+
 ---
 
-## 14. Credits
+## 15. Credits
 
 Designed and built by **NK-Mods x Ntandomods**.
 

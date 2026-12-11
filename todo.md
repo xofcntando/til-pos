@@ -1,41 +1,46 @@
-# TIL v3 — "2026 Platform" build plan
+# TIL v6 — "2027 Readiness" build plan
 
-## 1. Business verticals (support every business)
-- [ ] `server/verticals.js` — 14 verticals (QSR, restaurant, café, bakery, grocery, butchery, pharmacy, liquor, salon, hardware, fuel, fashion, electronics, laundry) each with catalogue + tax/service/order-type defaults
-- [ ] Schema: `premises.business_type, currency, tax_rate, tax_inclusive, service_charge_rate, receipt_footer, table_count, order_types`
-- [ ] Premises create/edit accepts vertical + tax + currency
+## 1. Foundations
+- [x] `server/events.js` — in-process event bus + SSE hub (per-premises + role scoping)
+- [x] `server/schema6.js` — additive migration (recipes, stock counts, price rules, devices,
+      risk events, notifications, fiscal numbering, audit hash chain, forecast cache)
+- [x] Wire schema6 into `server/db.js`
 
-## 2. Schema v3 migration (additive, no data loss)
-- [ ] `order_payments` (split tenders), `customers`, `stock_movements`, `promotions`, `cash_movements`, `time_clock`, `api_keys`, `webhooks`
-- [ ] New order columns: order_type, table_no, customer_id, tax_amount, service_charge, delivery_fee, rider, refunded, promo_code, loyalty_earned
-- [ ] New menu columns: sku, cost, stock_qty, low_stock_at, track_stock, modifiers
+## 2. Intelligence engines
+- [x] `server/forecast.js` — weekday-seasonal demand model, damped trend, backtested MAPE,
+      confidence bands, prep list from recipes
+- [x] `server/risk.js` — 10-rule fraud/anomaly detector with weighted risk score + dedupe
+- [x] `server/chain.js` — tamper-evident audit hash chain + seals
 
-## 3. Backend API
-- [ ] `server/api3.js` — register(app, ctx) module
-- [ ] GET /api/verticals (public), GET /api/config/:premisesId (public subset)
-- [ ] POST /api/orders v3: order types, tables, split payments, promo codes, tax, service charge, loyalty, stock decrement
-- [ ] POST /api/orders/:id/refund (full/partial)
-- [ ] Customers CRUD + lookup by phone
-- [ ] Inventory: stock adjust, restock, low-stock list, movements
-- [ ] Promotions CRUD + validate
-- [ ] Cash movements + X-report + Z-report
-- [ ] Time clock in/out + attendance list
-- [ ] GET /api/insights/tiles — advanced KPI tiles w/ deltas + sparklines
-- [ ] GET /api/insights/reports — category, staff, product margin, hourly heat
-- [ ] API keys + webhooks (admin)
-- [ ] Health endpoint → version 3
+## 3. API
+- [x] `server/api6.js` — forecast, risk, recipes, variance, stock counts, compliance
+      (audit chain verify + fiscal sequence), devices, price rules, notifications, live SSE
+- [x] Patch `server/index.js` — hash-chained audit, register api6, health → v6
+- [x] Patch `server/api3.js` — dynamic pricing at checkout, fiscal no + live emit after sale,
+      refund/kitchen emits
+- [x] Patch `server/index.js` menu routes — persist cost / track_stock / sku / is_component
+      (v5 silently dropped them, which broke recipe food cost)
 
-## 4. Frontend
-- [ ] `public/v3.js` — tile dashboard, order-type/tables, split pay, promo, customers, inventory, cash, attendance, reports, settings
-- [ ] `public/v3.css` — tile grid, sparklines, chips, steppers
-- [ ] index.html: load v3 assets, add nav items
-- [ ] Receipt: tax, service charge, loyalty, order type, table
+## 4. Front end
+- [x] `public/v6.css` — intelligence tiles, heat bars, risk chips, live pulse
+- [x] `public/v6.js` — Intelligence, Recipes & Variance, Devices, Compliance tabs + live feed
+- [x] `public/index.html` — nav items, asset tags, version bump
 
-## 5. PWA
-- [ ] manifest.webmanifest + sw.js + icons
+## 5. Verify
+- [x] `node --check` every touched file — all 10 pass
+- [x] Fresh DB boot + full smoke test script (login → premises → sale → every v6 endpoint)
+      → 72 passed, 0 failed
+- [x] Isolation re-test (manager cannot read another premises) — 6 assertions inside the smoke run
+- [x] Browser pass over all four new screens + recipe / blind-count / components modals
+- [x] README v6 section — §10 "The v6 readiness layer" (13 subsections), API table, data model,
+      file tree, verification block, package.json → 6.0.0
 
-## 6. Verify
-- [ ] node --check all files
-- [ ] Fresh DB boot, create premises per vertical, sell with split pay + promo
-- [ ] Isolation re-test (manager cannot see other premises)
-- [ ] README + commit + push
+## 6. Fixes found during verification
+- [x] variance: `r` → `rec` ReferenceError in theoretical-usage loop
+- [x] seal ordering: audit the seal row before sealing so the checkpoint sits on the true head
+- [x] `seal_intact` added — a seal stays valid after new rows are appended
+- [x] `soldWithout` SQL: exclude items that DO have a recipe (was reporting false positives)
+- [x] smoke: heartbeat must send `premises_id`; corrected theoretical-usage arithmetic to
+      `12 × 2 × 1.05 = 25.2`
+- [x] Intelligence screen: admin defaults to the busiest store today, choice remembered
+- [x] Recipe modal: hide menu items that already have a recipe
