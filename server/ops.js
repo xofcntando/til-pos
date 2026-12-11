@@ -93,6 +93,19 @@ async function runNightly(date, force) {
 }
 
 module.exports = function mountOps(app, { requireAdmin, requireBackOffice, fail }) {
+  app.get('/api/ops/live', requireBackOffice, (req, res) => {
+    const date = bizDate();
+    const own = req.user.role === 'admin' ? null : req.user.premises_id;
+    const prem = db.prepare('SELECT id, name, brand FROM premises WHERE active = 1' + (own ? ' AND id = ?' : '') + ' ORDER BY name').all(...(own ? [own] : []));
+    const rows = prem.map((p) => {
+      const t = db.prepare(`SELECT COUNT(*) c, COALESCE(SUM(total),0) s, MAX(created_at) last FROM orders WHERE premises_id=? AND biz_date=? AND status IN ('paid','part_refunded')`).get(p.id, date);
+      const v = db.prepare(`SELECT COUNT(*) c FROM orders WHERE premises_id=? AND biz_date=? AND status='void'`).get(p.id, date).c;
+      const open = db.prepare(`SELECT COUNT(*) c FROM shifts WHERE premises_id=? AND status='open'`).get(p.id).c;
+      const hr = db.prepare(`SELECT COALESCE(SUM(total),0) s FROM orders WHERE premises_id=? AND status IN ('paid','part_refunded') AND created_at >= ?`).get(p.id, new Date(Date.now() - 3600e3).toISOString()).s;
+      return { id: p.id, name: p.name, brand: p.brand, orders: t.c, sales: t.s, last_sale: t.last, voids: v, open_shifts: open, last_hour: hr };
+    });
+    res.json({ date, updated: new Date().toISOString(), premises: rows, total: rows.reduce((a, r) => a + r.sales, 0), orders: rows.reduce((a, r) => a + r.orders, 0) });
+  });
   app.get('/api/ops/report', requireBackOffice, (req, res) => {
     const r = buildReport(String(req.query.date || bizDate()));
     res.type('html').send(r.html);
