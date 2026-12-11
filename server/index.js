@@ -399,6 +399,19 @@ app.post('/api/shift/close', requireRole('operator'), (req, res) => {
   });
 });
 
+/* Manager PIN approval (discounts above the limit). Managers of this premises or any admin. */
+const DISCOUNT_LIMIT_PCT = Number(process.env.DISCOUNT_LIMIT_PCT) || 10;
+function findApprover(req, premisesId, pin) {
+  const key = `pin:${req.user.id}`;
+  if (isLocked(req, key)) return { locked: true };
+  const cands = db.prepare(
+    `SELECT * FROM users WHERE active = 1 AND (role = 'admin' OR (role = 'manager' AND premises_id = ?))`
+  ).all(premisesId);
+  const hit = cands.find((u) => verifySecret(String(pin || ''), u.salt, u.secret_hash));
+  if (!hit) noteFail(req, key); else clearFails(req, key);
+  return { user: hit || null };
+}
+
 function nextRef(premisesCode) {
   const d = bizDate().replace(/-/g, '');
   const n = db.prepare('SELECT COUNT(*) AS c FROM orders WHERE biz_date = ?').get(bizDate()).c + 1;
@@ -438,6 +451,16 @@ app.post('/api/orders', requireRole('operator'), (req, res) => {
   if (discount > subtotal) discount = subtotal;
   const total = money(subtotal - discount);
 
+  let approvedBy = null;
+  if (discount > 0 && discount > subtotal * DISCOUNT_LIMIT_PCT / 100 + 0.001) {
+    const pin = String(body.manager_pin || '');
+    if (!pin) return res.status(403).json({ error: `Discounts over ${DISCOUNT_LIMIT_PCT}% need a manager PIN`, needs_pin: true });
+    const a = findApprover(req, req.user.premises_id, pin);
+    if (a.locked) return fail(res, 429, 'Too many wrong PINs. Try again in a few minutes.');
+    if (!a.user) return res.status(403).json({ error: 'Wrong manager PIN', needs_pin: true });
+    approvedBy = a.user;
+  }
+
   const method = ['cash', 'card', 'mobile', 'voucher'].includes(body.payment_method)
     ? body.payment_method : 'cash';
   let tendered = null;
@@ -473,6 +496,7 @@ app.post('/api/orders', requireRole('operator'), (req, res) => {
 
   const orderId = tx();
   audit(req.user, 'SALE', `${ref} ${method} ${lines.length} line(s)`, total);
+  if (approvedBy) audit(req.user, 'DISCOUNT_APPROVED', `${ref} discount ${discount.toFixed(2)} of ${subtotal.toFixed(2)} approved by ${approvedBy.username}`, discount);
 
   const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
   const orderItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);

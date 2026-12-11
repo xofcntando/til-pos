@@ -43,6 +43,7 @@ async function api(path, opts = {}) {
   if (!res.ok) {
     const err = new Error((data && data.error) || `Request failed (${res.status})`);
     err.status = res.status;
+    err.data = data;
     throw err;
   }
   return data;
@@ -751,7 +752,16 @@ async function completeSale() {
   btn.disabled = true;
   btn.textContent = 'Processing…';
   try {
-    const res = await api('/api/orders', { method: 'POST', body: payload });
+    let res;
+    try {
+      res = await api('/api/orders', { method: 'POST', body: payload });
+    } catch (e) {
+      if (!(e.data && e.data.needs_pin)) throw e;
+      const pin = window.prompt(e.message + '\n\nManager enter your PIN:');
+      if (!pin) throw new Error('Discount not approved');
+      payload.manager_pin = pin;
+      res = await api('/api/orders', { method: 'POST', body: payload });
+    }
     state.cart.clear();
     state.discount = 0;
     $('#discountInput').value = '';

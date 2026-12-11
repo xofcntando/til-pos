@@ -45,6 +45,8 @@ function buildReport(date) {
     const t = db.prepare(`SELECT COUNT(*) c, COALESCE(SUM(total),0) s, COALESCE(SUM(discount),0) d FROM orders WHERE premises_id=? AND biz_date=? AND status='paid'`).get(p.id, date);
     const v = db.prepare(`SELECT COUNT(*) c, COALESCE(SUM(total),0) s FROM orders WHERE premises_id=? AND biz_date=? AND status='void'`).get(p.id, date);
     const pm = db.prepare(`SELECT payment_method pm, COALESCE(SUM(total),0) s FROM orders WHERE premises_id=? AND biz_date=? AND status='paid' GROUP BY payment_method`).all(p.id, date);
+    const vo = db.prepare(`SELECT u.full_name n, COUNT(*) c FROM orders o JOIN users u ON u.id=o.operator_id WHERE o.premises_id=? AND o.biz_date=? AND o.status='void' GROUP BY u.id`).all(p.id, date);
+    const da = db.prepare(`SELECT COUNT(*) c, COALESCE(SUM(amount),0) a FROM audit_log WHERE premises_id=? AND action='DISCOUNT_APPROVED' AND substr(at,1,10)=?`).get(p.id, date);
     const sh = db.prepare(`SELECT s.*, u.full_name FROM shifts s JOIN users u ON u.id=s.operator_id WHERE s.premises_id=? AND s.biz_date=?`).all(p.id, date);
     let ex = 0;
     try { ex = db.prepare(`SELECT COALESCE(SUM(amount),0) a FROM expenses WHERE premises_id=? AND biz_date=? AND voided=0`).get(p.id, date).a; } catch (e) { /* no expenses table */ }
@@ -55,7 +57,8 @@ function buildReport(date) {
 <tr><td>Sales</td><td><b>${m(t.s)}</b> (${t.c} orders)</td></tr>
 <tr><td>Payments</td><td>${pm.map((x) => esc(x.pm) + ' ' + m(x.s)).join(' | ') || '-'}</td></tr>
 <tr><td>Discounts</td><td>${m(t.d)}</td></tr>
-<tr><td>Voids</td><td${v.c ? ' style="color:#c00"' : ''}>${v.c} (${m(v.s)})</td></tr>
+<tr><td>Voids</td><td${v.c ? ' style="color:#c00"' : ''}>${v.c} (${m(v.s)})${vo.length ? ' - ' + vo.map((x) => esc(x.n) + ' x' + x.c).join(', ') : ''}</td></tr>
+<tr><td>Big discounts approved</td><td>${da.c} (${m(da.a)})</td></tr>
 <tr><td>Expenses</td><td>${m(ex)}</td></tr>
 <tr><td>Cash variance</td><td${Math.abs(varTot) > 0.009 ? ' style="color:#c00"' : ''}>${m(varTot)} across ${sh.length} shift(s)${open ? ` - <b>${open} still OPEN</b>` : ''}</td></tr></table>`;
     sh.filter((s) => Math.abs(s.variance || 0) > 0.009).forEach((s) => { html += `<div style="color:#c00;font-size:13px">&bull; ${esc(s.full_name)}: variance ${m(s.variance)}</div>`; });
