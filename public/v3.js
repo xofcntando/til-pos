@@ -1159,8 +1159,11 @@
             <select class="input" id="setVertical">
               ${verticals.map((v) => `<option value="${v.key}" ${v.key === p.business_type ? 'selected' : ''}>${v.icon} ${esc(v.label)}</option>`).join('')}
             </select></div>
-          <div class="field"><label>Brand / trading name</label>
-            <input class="input" id="setBrand" value="${esc(p.brand || '')}" /></div>
+          <div class="field"><label>Brand</label>
+            ${state.user.role === 'admin'
+              ? `<select class="input" id="setBrand">${(state.brands || []).map((b) =>
+                  `<option value="${b.id}" ${Number(b.id) === Number(p.brand_id) ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>`
+              : `<input class="input" value="${esc(p.brand || '')}" disabled />`}</div>
           <div class="field"><label>Currency code</label>
             <input class="input" id="setCurrency" value="${esc(p.currency || 'USD')}" maxlength="4" /></div>
           <div class="field"><label>Currency symbol</label>
@@ -1213,7 +1216,7 @@
           method: 'PATCH',
           body: {
             business_type: $('#setVertical').value,
-            brand: $('#setBrand').value,
+            brand_id: $('#setBrand') ? Number($('#setBrand').value) : undefined,
             currency: $('#setCurrency').value,
             currency_symbol: $('#setSymbol').value,
             tax_rate: Number($('#setTax').value),
@@ -1717,6 +1720,7 @@
     const p = state.premises || {};
 
     const body = `
+      ${window.TIL_BRAND ? window.TIL_BRAND.banner(p.brand_theme) : ''}
       <div class="receipt-success">
         <div class="rs-check">\u2713</div>
         <div class="rs-title">Sale complete</div>

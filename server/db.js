@@ -17,7 +17,7 @@ db.pragma('foreign_keys = ON');
 /* yet, and v1 shipped demo premises that must not survive).           */
 /* ------------------------------------------------------------------ */
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const REBUILD_BELOW = 2; // v1 shipped demo premises that must not survive
 const currentVersion = db.pragma('user_version', { simple: true });
 
@@ -243,5 +243,12 @@ seed();
 /* v2 -> v3 is additive: new columns and new tables, nothing dropped. */
 require('./schema3').migrate(db);
 require('./schema3').ensure(db);
+
+/* v3 -> v4 is additive too: brands, expenses and turnover targets. */
+require('./schema4').migrate(db, {
+  MENU_TEMPLATES,
+  BRAND_VERTICAL: require('./verticals').BRAND_VERTICAL,
+  nowISO
+});
 
 module.exports = { db, DB_PATH, MENU_TEMPLATES, BRANDS, SCHEMA_VERSION };

@@ -40,6 +40,28 @@ Pizza Inn, Creamy Inn and Baker's Inn — with a cashier till, a kitchen display
   open/close, kitchen status change, user and premises change.
 - **CSV export** of any day's sales.
 
+### v4 additions
+- **Brands (admin-written).** Brands are no longer hard-coded. An administrator writes them in the
+  **Brands** tab: name, business type, colour, tagline, receipt style (bold / classic / minimal),
+  default receipt footer and the **starter menu** that new premises receive. A premises can only be
+  created under an existing brand. Renaming a brand updates every premises under it; a brand that
+  still has premises cannot be deleted (deactivate it instead). The five original brands are seeded
+  once as ordinary, editable brands.
+- **Branded receipts and invoices.** The printable invoice (`/invoice/<token>`), the on-screen till
+  receipt and the login screen carry the brand name, tagline and colour. Footer order: premises
+  footer, then brand footer, then the default.
+- **Turnover.** New **Turnover** tab: day / week / month / year / custom range, per premises or brand,
+  compared with the previous equivalent period. Turnover = takings minus refunds minus the VAT inside
+  them (voids never count). Includes VAT collected, average ticket, payment and order-type mix,
+  monthly **targets** with progress and a run-rate projection, and CSV export.
+- **Expenses & P&L.** Record expenses by category and supplier; the profit-and-loss view shows
+  turnover, cost of sales (from item costs), gross profit, expenses and net profit.
+- **Backup.** Admins can download a consistent SQLite snapshot from the sidebar.
+
+New API: `GET /api/brands` (public), `/api/manage/brands[/:id[/items|/sync]]` (admin writes),
+`GET /api/turnover`, `/api/turnover/export.csv`, `/api/turnover/targets`, `/api/expenses`,
+`/api/profit-loss`, `GET /api/admin/backup`. Managers stay locked to their own premises.
+
 ### Cross-cutting
 - **Hard premises isolation.** A user is bound to exactly one premises and the *server* — not
   the interface — refuses every request for another store. Query parameters like
@@ -103,6 +125,9 @@ Only `manager` and `admin` accounts can sign in there.
 | Create till / kitchen accounts    |          |         |    ✓    |   ✓   |
 | Create manager / admin accounts   |          |         |         |   ✓   |
 | Create / edit premises            |          |         |         |   ✓   |
+| Write brands and brand menus      |          |         |         |   ✓   |
+| Turnover, expenses & P&L          |          |         |    ✓    |   ✓   |
+| Download database backup          |          |         |         |   ✓   |
 | See every premises                |          |         |         |   ✓   |
 
 ---

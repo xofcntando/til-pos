@@ -158,6 +158,13 @@ async function initLogin() {
   state.pin = '';
   const grid = $('#premisesGrid');
   grid.innerHTML = '<div class="empty-state">Loading premises…</div>';
+  // Brand chips come from the brands an administrator has written.
+  api('/api/brands').then((bs) => {
+    const wrap = $('#brandChips');
+    if (wrap) {
+      wrap.innerHTML = bs.map((b) => `<span class="brand-chip" style="border-color:${esc(b.color)}66"><i class="brand-dot" style="background:${esc(b.color)}"></i>${esc(b.name)}</span>`).join('');
+    }
+  }).catch(() => {});
   try {
     const list = await api('/api/premises');
     state.premisesList = list;
@@ -176,7 +183,7 @@ async function initLogin() {
         <span class="po-code">${esc(p.code)}</span>
         <span style="flex:1">
           <span class="po-name" style="display:block">${esc(p.name)}</span>
-          <span class="po-meta">${esc(p.brand)} · ${esc(p.city || '')}</span>
+          <span class="po-meta"><i class="brand-dot" style="background:${esc(p.brand_color || 'var(--accent)')}"></i>${esc(p.brand)} · ${esc(p.city || '')}</span>
         </span>
         <span style="color:var(--text-faint)">›</span>
       </button>`).join('');
@@ -1026,9 +1033,7 @@ async function enterBackoffice() {
   }
   state.boDate = $('#boDate').value;
 
-  if (!state.brands.length) {
-    try { state.brands = await api('/api/manage/brands'); } catch (e) { state.brands = []; }
-  }
+  try { state.brands = await api('/api/manage/brands'); } catch (e) { state.brands = []; }
 
   if (!state._boNavBound) {
     state._boNavBound = true;
@@ -1405,7 +1410,7 @@ function openPremisesForm(p, all) {
       <div class="field">
         <label>Brand</label>
         <select class="select" id="pBrand" ${isEdit ? 'disabled' : ''}>
-          ${state.brands.map((b) => `<option value="${esc(b)}" ${isEdit && p.brand === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+          ${state.brands.length ? state.brands.map((b) => `<option value="${b.id}" ${isEdit && Number(p.brand_id) === Number(b.id) ? 'selected' : ''}>${esc(b.name)}</option>`).join('') : '<option value="">No brands yet - write one in Brands</option>'}
         </select>
       </div>
       <div class="field span2">
@@ -1464,7 +1469,7 @@ function openPremisesForm(p, all) {
           body: {
             code: $('#pCode').value,
             name: $('#pName').value,
-            brand: $('#pBrand').value,
+            brand_id: Number($('#pBrand').value),
             city: $('#pCity').value,
             phone: $('#pPhone').value,
             address: $('#pAddress').value,
