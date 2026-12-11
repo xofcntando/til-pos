@@ -415,6 +415,374 @@ const VERTICALS = {
       ['Specialist', 'Curtains (per panel)', 7.50, 2.80, 0, 'LD-040'],
       ['Specialist', 'Wedding Dress', 45.00, 18.00, 0, 'LD-041']
     ]
+  },
+
+  hotel: {
+    label: 'Hotel / Lodge / Guesthouse',
+    icon: '\ud83c\udfe8',
+    blurb: 'Room nights, restaurant tabs and conference bookings.',
+    unit_label: 'Room night',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 10, table_count: 12,
+    order_types: ['walk_in', 'booking', 'dine_in', 'takeaway'],
+    categories: ['Rooms', 'Conference', 'Restaurant', 'Bar', 'Laundry', 'Extras'],
+    items: [
+      ['Rooms', 'Standard Room (per night)', 55.00, 18.00, 0, 'HT-001'],
+      ['Rooms', 'Executive Room (per night)', 85.00, 26.00, 0, 'HT-002'],
+      ['Rooms', 'Family Suite (per night)', 120.00, 38.00, 0, 'HT-003'],
+      ['Rooms', 'Day Use (6 hours)', 30.00, 9.00, 0, 'HT-004'],
+      ['Conference', 'Conference Hall (half day)', 150.00, 40.00, 0, 'HT-010'],
+      ['Conference', 'Boardroom (per hour)', 25.00, 6.00, 0, 'HT-011'],
+      ['Restaurant', 'Full Breakfast', 8.00, 2.60, 0, 'HT-020'],
+      ['Bar', 'House Wine (bottle)', 18.00, 8.00, 40, 'HT-030'],
+      ['Laundry', 'Same-day Laundry (per kg)', 4.00, 1.20, 0, 'HT-040'],
+      ['Extras', 'Airport Transfer', 20.00, 8.00, 0, 'HT-050']
+    ]
+  },
+
+  carwash: {
+    label: 'Car Wash / Detailing',
+    icon: '\ud83d\ude97',
+    blurb: 'Wash bays, valet packages and per-vehicle pricing.',
+    unit_label: 'Vehicle',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['walk_in', 'booking', 'collection'],
+    categories: ['Exterior', 'Interior', 'Packages', 'Detailing', 'Extras'],
+    items: [
+      ['Exterior', 'Basic Wash — Sedan', 5.00, 1.20, 0, 'CW-001'],
+      ['Exterior', 'Basic Wash — SUV / Bakkie', 7.00, 1.80, 0, 'CW-002'],
+      ['Exterior', 'Underbody Rinse', 3.00, 0.60, 0, 'CW-003'],
+      ['Interior', 'Interior Vacuum', 4.00, 0.90, 0, 'CW-010'],
+      ['Interior', 'Seat Shampoo (per seat)', 6.00, 1.80, 0, 'CW-011'],
+      ['Packages', 'Full Valet — Sedan', 25.00, 6.50, 0, 'CW-020'],
+      ['Packages', 'Full Valet — SUV', 32.00, 8.00, 0, 'CW-021'],
+      ['Detailing', 'Machine Polish', 45.00, 12.00, 0, 'CW-030'],
+      ['Detailing', 'Ceramic Coating', 120.00, 40.00, 0, 'CW-031'],
+      ['Extras', 'Engine Bay Clean', 10.00, 2.50, 0, 'CW-040']
+    ]
+  },
+
+  gym: {
+    label: 'Gym / Fitness Studio',
+    icon: '\ud83c\udfcb\ufe0f',
+    blurb: 'Memberships, day passes, classes and personal training.',
+    unit_label: 'Membership',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['walk_in', 'subscription', 'booking'],
+    categories: ['Day Pass', 'Membership', 'Classes', 'Personal Training', 'Retail'],
+    items: [
+      ['Day Pass', 'Single Day Pass', 5.00, 1.00, 0, 'GY-001'],
+      ['Day Pass', 'Week Pass', 20.00, 4.00, 0, 'GY-002'],
+      ['Membership', 'Monthly Membership', 45.00, 10.00, 0, 'GY-010'],
+      ['Membership', 'Quarterly Membership', 120.00, 26.00, 0, 'GY-011'],
+      ['Membership', 'Annual Membership', 400.00, 90.00, 0, 'GY-012'],
+      ['Classes', 'Spin Class (per session)', 6.00, 1.50, 0, 'GY-020'],
+      ['Classes', 'Yoga Class (per session)', 7.00, 1.80, 0, 'GY-021'],
+      ['Personal Training', 'PT Session (1 hour)', 25.00, 8.00, 0, 'GY-030'],
+      ['Personal Training', 'PT Pack (10 sessions)', 220.00, 70.00, 0, 'GY-031'],
+      ['Retail', 'Protein Shake', 4.00, 1.40, 60, 'GY-040']
+    ]
+  },
+
+  school: {
+    label: 'School / College / Training',
+    icon: '\ud83c\udf93',
+    blurb: 'Tuition, levies, uniforms, books and exam fees.',
+    unit_label: 'Enrolment',
+    track_stock: false,
+    tax_rate: 0, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['walk_in', 'subscription', 'admission'],
+    categories: ['Tuition', 'Levies', 'Uniform', 'Books', 'Transport', 'Exams'],
+    items: [
+      ['Tuition', 'Term Fees — Junior', 180.00, 0, 0, 'SC-001'],
+      ['Tuition', 'Term Fees — Senior', 240.00, 0, 0, 'SC-002'],
+      ['Tuition', 'Registration Fee', 50.00, 0, 0, 'SC-003'],
+      ['Levies', 'Development Levy', 40.00, 0, 0, 'SC-010'],
+      ['Levies', 'Sports Levy', 15.00, 0, 0, 'SC-011'],
+      ['Uniform', 'Full Uniform Set', 65.00, 32.00, 40, 'SC-020'],
+      ['Uniform', 'Sports Kit', 28.00, 13.00, 50, 'SC-021'],
+      ['Books', 'Textbook Bundle', 45.00, 26.00, 60, 'SC-030'],
+      ['Transport', 'Monthly School Run', 60.00, 22.00, 0, 'SC-040'],
+      ['Exams', 'Exam Entry Fee', 35.00, 0, 0, 'SC-050']
+    ]
+  },
+
+  clinic: {
+    label: 'Clinic / Medical Practice',
+    icon: '\ud83c\udfe5',
+    blurb: 'Consultations, procedures, medicines and medical aid billing.',
+    unit_label: 'Consultation',
+    track_stock: false,
+    tax_rate: 0, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['walk_in', 'appointment', 'admission'],
+    categories: ['Consultation', 'Procedures', 'Laboratory', 'Medicines', 'Dressings'],
+    items: [
+      ['Consultation', 'General Consultation', 25.00, 6.00, 0, 'CL-001'],
+      ['Consultation', 'Follow-up Visit', 15.00, 3.50, 0, 'CL-002'],
+      ['Consultation', 'Specialist Consultation', 55.00, 15.00, 0, 'CL-003'],
+      ['Procedures', 'Wound Suturing', 40.00, 12.00, 0, 'CL-010'],
+      ['Procedures', 'Nebulisation', 18.00, 5.00, 0, 'CL-011'],
+      ['Laboratory', 'Malaria Rapid Test', 8.00, 2.50, 0, 'CL-020'],
+      ['Laboratory', 'Full Blood Count', 22.00, 8.00, 0, 'CL-021'],
+      ['Medicines', 'Paracetamol 500mg (10)', 2.50, 0.80, 200, 'CL-030'],
+      ['Medicines', 'Amoxicillin 500mg (21)', 9.00, 3.40, 120, 'CL-031'],
+      ['Dressings', 'Wound Dressing', 12.00, 3.20, 0, 'CL-040']
+    ]
+  },
+
+  courier: {
+    label: 'Courier / Logistics',
+    icon: '\ud83d\udce6',
+    blurb: 'Parcels by weight and zone, plus same-day runs.',
+    unit_label: 'Parcel',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['drop_off', 'collection', 'delivery'],
+    categories: ['Local', 'Intercity', 'Same Day', 'Freight', 'Extras'],
+    items: [
+      ['Local', 'Local Envelope', 4.00, 1.20, 0, 'CR-001'],
+      ['Local', 'Local Parcel (up to 5kg)', 7.00, 2.40, 0, 'CR-002'],
+      ['Intercity', 'Intercity Parcel (up to 10kg)', 15.00, 6.00, 0, 'CR-010'],
+      ['Intercity', 'Intercity Parcel (up to 25kg)', 28.00, 12.00, 0, 'CR-011'],
+      ['Same Day', 'Same Day Run (within city)', 12.00, 4.50, 0, 'CR-020'],
+      ['Same Day', 'Urgent Express (2 hours)', 20.00, 7.00, 0, 'CR-021'],
+      ['Freight', 'Pallet Freight (per pallet)', 85.00, 45.00, 0, 'CR-030'],
+      ['Extras', 'Proof of Delivery', 2.00, 0.30, 0, 'CR-040'],
+      ['Extras', 'Packaging & Wrap', 3.00, 1.10, 0, 'CR-041'],
+      ['Extras', 'Insurance (per $100)', 2.50, 0.80, 0, 'CR-042']
+    ]
+  },
+
+  printing: {
+    label: 'Printing / Stationery',
+    icon: '\ud83d\udda8\ufe0f',
+    blurb: 'Per-page printing, binding, signage and office supplies.',
+    unit_label: 'Job',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['walk_in', 'collection', 'delivery'],
+    categories: ['Printing', 'Copying', 'Binding', 'Signage', 'Stationery'],
+    items: [
+      ['Printing', 'A4 Black & White (per page)', 0.10, 0.03, 0, 'PR-001'],
+      ['Printing', 'A4 Colour (per page)', 0.45, 0.16, 0, 'PR-002'],
+      ['Printing', 'A3 Colour (per page)', 0.90, 0.34, 0, 'PR-003'],
+      ['Copying', 'Photocopy A4 (per page)', 0.08, 0.02, 0, 'PR-010'],
+      ['Binding', 'Comb Binding', 3.50, 1.10, 0, 'PR-020'],
+      ['Binding', 'Thermal Binding', 6.00, 2.20, 0, 'PR-021'],
+      ['Binding', 'Lamination A4', 1.50, 0.45, 0, 'PR-022'],
+      ['Signage', 'PVC Banner (per sqm)', 12.00, 4.50, 0, 'PR-030'],
+      ['Stationery', 'A4 Ream (500 sheets)', 5.00, 3.20, 80, 'PR-040'],
+      ['Stationery', 'Ballpoint Pen (each)', 0.50, 0.18, 300, 'PR-041']
+    ]
+  },
+
+  airtime: {
+    label: 'Mobile Money / Airtime',
+    icon: '\ud83d\udcf1',
+    blurb: 'Airtime, data bundles, bill payments and cash-in/out.',
+    unit_label: 'Transaction',
+    track_stock: false,
+    tax_rate: 0, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['walk_in', 'retail'],
+    categories: ['Airtime', 'Data', 'Bills', 'Wallet', 'Commission'],
+    items: [
+      ['Airtime', 'Airtime $1', 1.00, 0.95, 0, 'MM-001'],
+      ['Airtime', 'Airtime $5', 5.00, 4.75, 0, 'MM-002'],
+      ['Airtime', 'Airtime $10', 10.00, 9.50, 0, 'MM-003'],
+      ['Data', 'Daily Data Bundle', 1.00, 0.85, 0, 'MM-010'],
+      ['Data', 'Weekly Data Bundle', 5.00, 4.30, 0, 'MM-011'],
+      ['Data', 'Monthly Data Bundle', 15.00, 13.20, 0, 'MM-012'],
+      ['Bills', 'ZESA Token Purchase', 10.00, 9.90, 0, 'MM-020'],
+      ['Bills', 'Water Bill Payment', 20.00, 19.80, 0, 'MM-021'],
+      ['Wallet', 'Cash-In Fee', 1.00, 0.10, 0, 'MM-030'],
+      ['Wallet', 'Cash-Out Fee', 1.50, 0.15, 0, 'MM-031']
+    ]
+  },
+
+  vet: {
+    label: 'Veterinary / Pet Care',
+    icon: '\ud83d\udc3e',
+    blurb: 'Consults, vaccinations, grooming and pet supplies.',
+    unit_label: 'Visit',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['walk_in', 'appointment', 'admission'],
+    categories: ['Consultation', 'Vaccination', 'Surgery', 'Grooming', 'Supplies'],
+    items: [
+      ['Consultation', 'General Consult', 20.00, 5.00, 0, 'VT-001'],
+      ['Consultation', 'Emergency Consult', 45.00, 12.00, 0, 'VT-002'],
+      ['Vaccination', 'Rabies Vaccine', 12.00, 4.50, 0, 'VT-010'],
+      ['Vaccination', 'Annual Booster', 18.00, 6.50, 0, 'VT-011'],
+      ['Surgery', 'Spay (Cat)', 65.00, 22.00, 0, 'VT-020'],
+      ['Surgery', 'Neuter (Dog)', 80.00, 28.00, 0, 'VT-021'],
+      ['Grooming', 'Full Groom — Small Breed', 22.00, 6.00, 0, 'VT-030'],
+      ['Grooming', 'Nail Trim', 5.00, 1.00, 0, 'VT-031'],
+      ['Supplies', 'Dog Food 2kg', 9.00, 5.50, 60, 'VT-040'],
+      ['Supplies', 'Flea Treatment', 7.50, 4.00, 45, 'VT-041']
+    ]
+  },
+
+  agri: {
+    label: 'Agro / Farm Supply',
+    icon: '\ud83c\udf3e',
+    blurb: 'Seed, fertiliser, chemicals and livestock feed by the bag.',
+    unit_label: 'Bag',
+    track_stock: true,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['retail', 'delivery', 'collection'],
+    categories: ['Seed', 'Fertiliser', 'Chemicals', 'Feed', 'Tools'],
+    items: [
+      ['Seed', 'Maize Seed 10kg', 22.00, 15.00, 120, 'AG-001'],
+      ['Seed', 'Soya Seed 10kg', 26.00, 18.00, 80, 'AG-002'],
+      ['Seed', 'Vegetable Seed Pack', 4.00, 2.20, 200, 'AG-003'],
+      ['Fertiliser', 'Compound D 50kg', 38.00, 28.00, 90, 'AG-010'],
+      ['Fertiliser', 'Ammonium Nitrate 50kg', 42.00, 31.00, 70, 'AG-011'],
+      ['Chemicals', 'Herbicide 1L', 12.00, 7.50, 100, 'AG-020'],
+      ['Chemicals', 'Pesticide 500ml', 9.50, 5.80, 110, 'AG-021'],
+      ['Feed', 'Broiler Feed 50kg', 34.00, 25.00, 85, 'AG-030'],
+      ['Feed', 'Layer Mash 50kg', 31.00, 23.00, 75, 'AG-031'],
+      ['Tools', 'Hoe', 8.00, 4.20, 60, 'AG-040']
+    ]
+  },
+
+  garage: {
+    label: 'Auto Garage / Spares',
+    icon: '\ud83d\udd27',
+    blurb: 'Job cards, labour hours, parts and servicing.',
+    unit_label: 'Job card',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['walk_in', 'job_card', 'collection'],
+    categories: ['Labour', 'Servicing', 'Parts', 'Tyres', 'Diagnostics'],
+    items: [
+      ['Labour', 'Labour (per hour)', 15.00, 5.00, 0, 'GR-001'],
+      ['Servicing', 'Minor Service', 60.00, 22.00, 0, 'GR-010'],
+      ['Servicing', 'Major Service', 130.00, 55.00, 0, 'GR-011'],
+      ['Servicing', 'Brake Pads (fitted)', 55.00, 28.00, 20, 'GR-012'],
+      ['Parts', 'Oil Filter', 8.00, 4.50, 40, 'GR-020'],
+      ['Parts', 'Air Filter', 12.00, 6.50, 35, 'GR-021'],
+      ['Parts', 'Engine Oil 5L', 32.00, 21.00, 50, 'GR-022'],
+      ['Tyres', 'Tyre Fitting (per tyre)', 6.00, 1.50, 0, 'GR-030'],
+      ['Tyres', 'Wheel Alignment', 25.00, 8.00, 0, 'GR-031'],
+      ['Diagnostics', 'Computer Diagnostics', 20.00, 4.00, 0, 'GR-040']
+    ]
+  },
+
+  cleaning: {
+    label: 'Cleaning / Domestic Services',
+    icon: '\ud83e\uddf9',
+    blurb: 'Per-hour crews, deep cleans and contract cleaning.',
+    unit_label: 'Job',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['booking', 'walk_in', 'subscription'],
+    categories: ['Domestic', 'Commercial', 'Deep Clean', 'Specialist', 'Contracts'],
+    items: [
+      ['Domestic', 'House Clean (per hour)', 8.00, 3.20, 0, 'CN-001'],
+      ['Domestic', 'House Clean (half day)', 28.00, 11.00, 0, 'CN-002'],
+      ['Commercial', 'Office Clean (per hour)', 10.00, 4.00, 0, 'CN-010'],
+      ['Commercial', 'Window Cleaning (per pane)', 2.50, 0.80, 0, 'CN-011'],
+      ['Deep Clean', 'Deep Clean — 3 Bed House', 90.00, 34.00, 0, 'CN-020'],
+      ['Deep Clean', 'Carpet Shampoo (per room)', 22.00, 8.00, 0, 'CN-021'],
+      ['Specialist', 'Post-Construction Clean', 150.00, 60.00, 0, 'CN-030'],
+      ['Specialist', 'Sofa & Upholstery', 35.00, 12.00, 0, 'CN-031'],
+      ['Contracts', 'Monthly Office Contract', 220.00, 95.00, 0, 'CN-040'],
+      ['Contracts', 'Monthly Domestic Contract', 120.00, 50.00, 0, 'CN-041']
+    ]
+  },
+
+  events: {
+    label: 'Events / Catering / Hire',
+    icon: '\ud83c\udf89',
+    blurb: 'Catering per head, décor, tents, chairs and sound hire.',
+    unit_label: 'Event',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 10, table_count: 0,
+    order_types: ['booking', 'delivery', 'collection'],
+    categories: ['Catering', 'Décor', 'Hire', 'Sound', 'Staffing'],
+    items: [
+      ['Catering', 'Catering (per head)', 12.00, 5.20, 0, 'EV-001'],
+      ['Catering', 'Braai / BBQ Package (per head)', 15.00, 6.40, 0, 'EV-002'],
+      ['Catering', 'Cocktail Snacks (per head)', 8.00, 3.10, 0, 'EV-003'],
+      ['Décor', 'Table Décor (per table)', 18.00, 7.00, 0, 'EV-010'],
+      ['Décor', 'Backdrop & Draping', 65.00, 24.00, 0, 'EV-011'],
+      ['Hire', 'Tent 5x5m (per day)', 120.00, 40.00, 0, 'EV-020'],
+      ['Hire', 'Chair (per day)', 1.50, 0.40, 0, 'EV-021'],
+      ['Hire', 'Round Table (per day)', 6.00, 1.80, 0, 'EV-022'],
+      ['Sound', 'PA System + DJ (per day)', 180.00, 70.00, 0, 'EV-030'],
+      ['Staffing', 'Waiter (per event)', 25.00, 12.00, 0, 'EV-040']
+    ]
+  },
+
+  gaming: {
+    label: 'Internet Café / Gaming',
+    icon: '\ud83c\udfae',
+    blurb: 'Timed sessions, console hire, printing and snacks.',
+    unit_label: 'Session',
+    track_stock: false,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['walk_in', 'booking', 'retail'],
+    categories: ['Internet', 'Gaming', 'Console', 'Printing', 'Snacks'],
+    items: [
+      ['Internet', 'Internet (per hour)', 1.50, 0.40, 0, 'GM-001'],
+      ['Internet', 'Internet (30 min)', 0.80, 0.20, 0, 'GM-002'],
+      ['Gaming', 'PC Gaming (per hour)', 2.00, 0.50, 0, 'GM-010'],
+      ['Gaming', 'PS5 Session (per hour)', 3.00, 0.70, 0, 'GM-011'],
+      ['Console', 'Console Hire (per day)', 25.00, 8.00, 0, 'GM-020'],
+      ['Console', 'FIFA Tournament Entry', 5.00, 1.00, 0, 'GM-021'],
+      ['Printing', 'Print A4 B&W (per page)', 0.15, 0.04, 0, 'GM-030'],
+      ['Printing', 'Scan to Email', 0.50, 0.05, 0, 'GM-031'],
+      ['Snacks', 'Soft Drink 330ml', 1.00, 0.45, 120, 'GM-040'],
+      ['Snacks', 'Crisps', 1.20, 0.55, 100, 'GM-041']
+    ]
+  },
+
+  water: {
+    label: 'Water / Gas Delivery',
+    icon: '\ud83d\udca7',
+    blurb: 'Bottled water, bulk tanks and gas refills by the unit.',
+    unit_label: 'Delivery',
+    track_stock: true,
+    tax_rate: 15, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['delivery', 'walk_in', 'refill'],
+    categories: ['Bottled Water', 'Bulk Water', 'Gas', 'Accessories'],
+    items: [
+      ['Bottled Water', '500ml Bottle (pack of 24)', 6.00, 3.40, 150, 'WT-001'],
+      ['Bottled Water', '20L Bottle (refill)', 2.00, 0.60, 200, 'WT-002'],
+      ['Bottled Water', '20L Bottle (new)', 8.00, 4.20, 60, 'WT-003'],
+      ['Bulk Water', '5000L Tanker Delivery', 45.00, 18.00, 0, 'WT-010'],
+      ['Bulk Water', '1000L IBC Delivery', 22.00, 9.00, 0, 'WT-011'],
+      ['Gas', 'Gas Refill 5kg', 12.00, 7.50, 80, 'WT-020'],
+      ['Gas', 'Gas Refill 9kg', 20.00, 12.50, 60, 'WT-021'],
+      ['Gas', 'Gas Refill 48kg', 95.00, 62.00, 20, 'WT-022'],
+      ['Accessories', 'Dispenser Tap', 4.00, 1.60, 90, 'WT-030'],
+      ['Accessories', 'Gas Regulator', 7.00, 3.20, 70, 'WT-031']
+    ]
+  },
+
+  property: {
+    label: 'Property / Rentals',
+    icon: '\ud83c\udfe2',
+    blurb: 'Rent, deposits, levies, commission and maintenance.',
+    unit_label: 'Unit',
+    track_stock: false,
+    tax_rate: 0, tax_inclusive: true, service_charge_rate: 0, table_count: 0,
+    order_types: ['subscription', 'walk_in', 'collection'],
+    categories: ['Rent', 'Deposits', 'Levies', 'Commission', 'Maintenance'],
+    items: [
+      ['Rent', 'Monthly Rent — 1 Bed', 250.00, 0, 0, 'PT-001'],
+      ['Rent', 'Monthly Rent — 2 Bed', 400.00, 0, 0, 'PT-002'],
+      ['Rent', 'Monthly Rent — 3 Bed', 600.00, 0, 0, 'PT-003'],
+      ['Rent', 'Commercial Space (per sqm)', 8.00, 0, 0, 'PT-004'],
+      ['Deposits', 'Security Deposit', 500.00, 0, 0, 'PT-010'],
+      ['Levies', 'Monthly Levy', 35.00, 0, 0, 'PT-020'],
+      ['Commission', 'Letting Commission', 150.00, 0, 0, 'PT-030'],
+      ['Commission', 'Sales Commission (per $1000)', 50.00, 0, 0, 'PT-031'],
+      ['Maintenance', 'Plumbing Call-out', 45.00, 18.00, 0, 'PT-040'],
+      ['Maintenance', 'Electrical Call-out', 50.00, 20.00, 0, 'PT-041']
+    ]
   }
 };
 
@@ -459,7 +827,12 @@ const ORDER_TYPES = {
   appointment: 'Appointment',
   forecourt: 'Forecourt',
   drop_off: 'Drop off',
-  collection: 'Collection'
+  collection: 'Collection',
+  booking: 'Booking',
+  subscription: 'Subscription',
+  job_card: 'Job card',
+  admission: 'Admission',
+  refill: 'Refill'
 };
 
 module.exports = {
