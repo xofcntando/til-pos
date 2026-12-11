@@ -412,6 +412,9 @@ function findApprover(req, premisesId, pin) {
   return { user: hit || null };
 }
 
+app.locals.findApprover = findApprover;
+app.locals.DISCOUNT_LIMIT_PCT = DISCOUNT_LIMIT_PCT;
+
 function nextRef(premisesCode) {
   const d = bizDate().replace(/-/g, '');
   const n = db.prepare('SELECT COUNT(*) AS c FROM orders WHERE biz_date = ?').get(bizDate()).c + 1;

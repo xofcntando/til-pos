@@ -203,6 +203,21 @@ module.exports = function register(app, ctx) {
     }
     if (discount > subtotal) discount = subtotal;
 
+    /* Manager PIN for big manual discounts (promo codes are exempt). No exceptions for offline
+       replays: a queued sale with a big discount stays "failed" in the sync list until a manager
+       handles it, so the PIN rule cannot be dodged by faking an offline timestamp. */
+    let approvedBy = null;
+    const manual = Math.min(money(Math.max(0, Number(b.discount) || 0)), subtotal);
+    const limitPct = app.locals.DISCOUNT_LIMIT_PCT || 10;
+    if (manual > subtotal * limitPct / 100 + 0.001) {
+      const pin = String(b.manager_pin || '');
+      if (!pin) return res.status(403).json({ error: `Discounts over ${limitPct}% need a manager PIN`, needs_pin: true });
+      const a = app.locals.findApprover(req, req.user.premises_id, pin);
+      if (a.locked) return fail(res, 429, 'Too many wrong PINs. Try again in a few minutes.');
+      if (!a.user) return res.status(403).json({ error: 'Wrong manager PIN', needs_pin: true });
+      approvedBy = a.user;
+    }
+
     /* ------------------------------ charges -------------------------- */
     const net = money(subtotal - discount);
     const serviceCharge = money(net * (Number(premises.service_charge_rate) || 0) / 100);
@@ -341,6 +356,7 @@ module.exports = function register(app, ctx) {
 
     const orderId = tx();
     audit(req.user, 'SALE', `${ref} ${method} ${lines.length} line(s)`, total);
+    if (approvedBy) audit(req.user, 'DISCOUNT_APPROVED', `${ref} discount ${manual.toFixed(2)} of ${subtotal.toFixed(2)} approved by ${approvedBy.username}`, manual);
 
     const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
     const orderItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);

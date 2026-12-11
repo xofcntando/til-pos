@@ -1703,7 +1703,16 @@
       renderCart();
     };
     try {
-      const res = await api('/api/checkout', { method: 'POST', body: payload });
+      let res;
+      try {
+        res = await api('/api/checkout', { method: 'POST', body: payload });
+      } catch (pe) {
+        if (!(pe.data && pe.data.needs_pin)) throw pe;
+        const pin = window.prompt(pe.message + '\n\nManager enter your PIN:');
+        if (!pin) throw new Error('Discount not approved');
+        payload.manager_pin = pin;
+        res = await api('/api/checkout', { method: 'POST', body: payload });
+      }
       resetAfterSale();
       showReceiptV3(res);
     } catch (e) {
