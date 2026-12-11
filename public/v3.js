@@ -1806,7 +1806,10 @@
         <div class="field" style="margin-top:18px">
           <label>Printer link</label>
           <input class="input mono" id="invLink" readonly value="${esc(absolute)}" style="font-size:11.5px" />
-        </div>` : ''}`;
+        </div>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:13px">
+          <input type="checkbox" id="autoPrintChk" ${window.TILPrint && window.TILPrint.isAuto() ? 'checked' : ''} />
+          Auto-print receipt after every sale (this till)</label>` : ''}`;
 
     openModal({
       title: 'Receipt',
@@ -1826,7 +1829,9 @@
           toast('Link copied', 'ok');
         } catch (e) { toast('Copy failed \u2014 select the field', 'warn'); }
       });
-      $('#printInv').addEventListener('click', () => window.open(absolute + '?auto=1', '_blank'));
+      $('#printInv').addEventListener('click', () => window.TILPrint.print(invoiceUrl));
+      $('#autoPrintChk').addEventListener('change', (e) => { window.TILPrint.setAuto(e.target.checked); if (e.target.checked) window.TILPrint.print(invoiceUrl); });
+      if (window.TILPrint.isAuto()) window.TILPrint.print(invoiceUrl);
     }
   }
 

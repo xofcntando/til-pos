@@ -1317,7 +1317,7 @@ app.get(['/backoffice', '/backoffice/*'], (req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });
 
-try { require('./ops')(app, { requireAdmin, requireBackOffice, fail }); } catch (e) { console.error('[til] ops module failed to load:', e.message); }
+try { require('./ops')(app, { requireAdmin, requireBackOffice, requireAuth, fail }); } catch (e) { console.error('[til] ops module failed to load:', e.message); }
 
 app.use('/api', (req, res) => fail(res, 404, 'Unknown API route'));
 app.get('*', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));

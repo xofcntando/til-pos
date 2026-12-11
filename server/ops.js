@@ -94,7 +94,31 @@ async function runNightly(date, force) {
   return out;
 }
 
-module.exports = function mountOps(app, { requireAdmin, requireBackOffice, fail }) {
+const devices = new Map(); // `${premises}:${deviceId}` -> info (in memory, rebuilt by heartbeats)
+
+module.exports = function mountOps(app, { requireAdmin, requireBackOffice, requireAuth, fail }) {
+  app.post('/api/ops/heartbeat', requireAuth, (req, res) => {
+    const b = req.body || {};
+    const id = String(b.device_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    if (!id || !req.user.premises_id) return res.json({ ok: true });
+    devices.set(req.user.premises_id + ':' + id, {
+      id, premises_id: req.user.premises_id,
+      name: String(b.name || 'Till').slice(0, 30), kind: req.user.role === 'kitchen' ? 'kitchen' : 'till',
+      user: req.user.full_name || req.user.username,
+      printer: ['auto', 'manual'].includes(b.printer) ? b.printer : 'manual',
+      last_print: Number(b.last_print) || null, seen: Date.now()
+    });
+    res.json({ ok: true });
+  });
+  app.get('/api/ops/devices', requireAuth, (req, res) => {
+    const now = Date.now();
+    for (const [k, v] of devices) if (now - v.seen > 24 * 3600e3) devices.delete(k);
+    const list = [...devices.values()].filter((d) => req.user.role === 'admin' || d.premises_id === req.user.premises_id)
+      .map((d) => ({ ...d, online: now - d.seen < 90e3, ago: Math.round((now - d.seen) / 1000) }))
+      .sort((a, b) => b.online - a.online || a.name.localeCompare(b.name));
+    res.json({ devices: list });
+  });
+
   app.get('/api/ops/live', requireBackOffice, (req, res) => {
     const date = bizDate();
     const own = req.user.role === 'admin' ? null : req.user.premises_id;
