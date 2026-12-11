@@ -611,7 +611,8 @@ async function showShiftPanel() {
   if (!data.shift) { state.shift = null; openShiftModal(); return; }
   const s = data.shift;
   const t = data.totals || { orders: 0, sales: 0, cash: 0 };
-  const expected = Math.round((s.opening_float + t.cash) * 100) / 100;
+  const expected = t.expected !== undefined ? t.expected : Math.round((s.opening_float + t.cash) * 100) / 100;
+  const mobileExp = Number(t.mobile) || 0;
 
   const body = `
     <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:14px">
@@ -624,6 +625,10 @@ async function showShiftPanel() {
       <label>Counted cash in drawer</label>
       <input class="input mono" id="countedInput" type="number" min="0" step="0.5" value="${expected.toFixed(2)}" />
     </div>
+    ${mobileExp > 0 ? `<div class="field" style="margin-top:12px">
+      <label>Mobile money received (EcoCash etc.) - expected ${money(mobileExp)}</label>
+      <input class="input mono" id="countedMobile" type="number" min="0" step="0.01" value="${mobileExp.toFixed(2)}" />
+    </div>` : ''}
     <div class="field" style="margin-top:12px">
       <label>Notes (optional)</label>
       <input class="input" id="closeNotes" placeholder="e.g. short by $2 — pending investigation" />
@@ -658,13 +663,15 @@ async function showShiftPanel() {
     try {
       const res = await api('/api/shift/close', {
         method: 'POST',
-        body: { counted_cash: Number(counted.value) || 0, notes: $('#closeNotes').value }
+        body: { counted_cash: Number(counted.value) || 0, notes: $('#closeNotes').value,
+          counted_mobile: $('#countedMobile') ? $('#countedMobile').value : undefined }
       });
       state.shift = null;
       closeModal();
       renderCart();
       const v = res.variance;
-      toast(`Shift closed. Variance ${v > 0 ? '+' : ''}${money(v)}`, v === 0 ? 'ok' : 'warn', 5000);
+      const mv = res.mobile_variance;
+      toast(`Shift closed. Cash variance ${v > 0 ? '+' : ''}${money(v)}` + (mv ? ` · Mobile ${mv > 0 ? '+' : ''}${money(mv)}` : ''), (v === 0 && !mv) ? 'ok' : 'warn', 6000);
       setTimeout(() => openShiftModal(), 700);
     } catch (e) { toast(e.message, 'bad'); }
   });

@@ -51,6 +51,7 @@ function buildReport(date) {
     let ex = 0;
     try { ex = db.prepare(`SELECT COALESCE(SUM(amount),0) a FROM expenses WHERE premises_id=? AND biz_date=? AND voided=0`).get(p.id, date).a; } catch (e) { /* no expenses table */ }
     grand.sales += t.s; grand.orders += t.c; grand.exp += ex;
+    const mv = sh.reduce((a, s) => a + (s.mobile_variance || 0), 0);
     const open = sh.filter((s) => s.status === 'open').length;
     const varTot = sh.reduce((a, s) => a + (s.variance || 0), 0);
     html += `<h3 style="margin-bottom:4px">${esc(p.name)}</h3><table cellpadding="4" style="border-collapse:collapse;font-size:14px">
@@ -60,6 +61,7 @@ function buildReport(date) {
 <tr><td>Voids</td><td${v.c ? ' style="color:#c00"' : ''}>${v.c} (${m(v.s)})${vo.length ? ' - ' + vo.map((x) => esc(x.n) + ' x' + x.c).join(', ') : ''}</td></tr>
 <tr><td>Big discounts approved</td><td>${da.c} (${m(da.a)})</td></tr>
 <tr><td>Expenses</td><td>${m(ex)}</td></tr>
+<tr><td>Mobile money variance</td><td${Math.abs(mv) > 0.009 ? ' style="color:#c00"' : ''}>${m(mv)}</td></tr>
 <tr><td>Cash variance</td><td${Math.abs(varTot) > 0.009 ? ' style="color:#c00"' : ''}>${m(varTot)} across ${sh.length} shift(s)${open ? ` - <b>${open} still OPEN</b>` : ''}</td></tr></table>`;
     sh.filter((s) => Math.abs(s.variance || 0) > 0.009).forEach((s) => { html += `<div style="color:#c00;font-size:13px">&bull; ${esc(s.full_name)}: variance ${m(s.variance)}</div>`; });
     text.push(`${p.name}: sales ${m(t.s)} (${t.c}), voids ${v.c}, expenses ${m(ex)}, variance ${m(varTot)}${open ? `, ${open} OPEN shift(s)` : ''}`);

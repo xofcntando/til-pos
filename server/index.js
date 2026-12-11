@@ -340,17 +340,18 @@ app.get('/api/menu', requireRole('operator'), (req, res) => {
   res.json(rows);
 });
 
+for (const col of ['mobile_expected', 'mobile_counted', 'mobile_variance']) {
+  try { db.exec(`ALTER TABLE shifts ADD COLUMN ${col} REAL`); } catch (_) { /* already there */ }
+}
+
 app.get('/api/shift/current', requireRole('operator'), (req, res) => {
   const shift = db.prepare(
     `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
   ).get(req.user.id);
   if (!shift) return res.json({ shift: null });
-  const agg = db.prepare(
-    `SELECT COUNT(*) AS orders, COALESCE(SUM(total),0) AS sales,
-            COALESCE(SUM(CASE WHEN payment_method='cash' THEN total END),0) AS cash
-     FROM orders WHERE shift_id = ? AND status = 'paid'`
-  ).get(shift.id);
-  res.json({ shift, totals: agg });
+  const t = app.locals.shiftTotals(shift);
+  const mix = app.locals.methodTotals(shift.id);
+  res.json({ shift, totals: { orders: t.orders, sales: t.net, cash: t.cashSales, mobile: mix.mobile, card: mix.card, expected: t.expected } });
 });
 
 app.post('/api/shift/open', requireRole('operator'), (req, res) => {
@@ -377,25 +378,29 @@ app.post('/api/shift/close', requireRole('operator'), (req, res) => {
 
   const counted = money(Math.max(0, Number((req.body || {}).counted_cash) || 0));
   const notes = String((req.body || {}).notes || '').slice(0, 500);
-  const cashSales = db.prepare(
-    `SELECT COALESCE(SUM(total),0) AS s FROM orders
-     WHERE shift_id = ? AND status = 'paid' AND payment_method = 'cash'`
-  ).get(shift.id).s;
-  const expected = money(shift.opening_float + cashSales);
+  const t = app.locals.shiftTotals(shift);
+  const mobileExpected = app.locals.methodTotals(shift.id).mobile;
+  const mc = (req.body || {}).counted_mobile;
+  const mobileCounted = mc === undefined || mc === null || mc === '' ? null : money(Math.max(0, Number(mc) || 0));
+  const mobileVar = mobileCounted === null ? null : money(mobileCounted - mobileExpected);
+  const expected = t.expected;
   const variance = money(counted - expected);
 
   db.prepare(
     `UPDATE shifts SET closed_at = ?, counted_cash = ?, expected_cash = ?,
-       variance = ?, status = 'closed', notes = ? WHERE id = ?`
-  ).run(nowISO(), counted, expected, variance, notes || null, shift.id);
+       variance = ?, status = 'closed', notes = ?, mobile_expected = ?, mobile_counted = ?, mobile_variance = ? WHERE id = ?`
+  ).run(nowISO(), counted, expected, variance, notes || null, mobileExpected, mobileCounted, mobileVar, shift.id);
 
+  if (mobileVar !== null && Math.abs(mobileVar) > 0.009) {
+    audit(req.user, 'MOBILE_VARIANCE', `mobile expected ${mobileExpected.toFixed(2)} counted ${mobileCounted.toFixed(2)}`, mobileVar);
+  }
   audit(req.user, 'SHIFT_CLOSE',
     `counted ${counted.toFixed(2)} expected ${expected.toFixed(2)} variance ${variance.toFixed(2)}`,
     variance);
 
   res.json({
     shift: db.prepare('SELECT * FROM shifts WHERE id = ?').get(shift.id),
-    expected, variance
+    expected, variance, mobile_expected: mobileExpected, mobile_variance: mobileVar
   });
 });
 

@@ -336,6 +336,15 @@ module.exports = function register(app, ctx) {
           insMove.run(req.user.premises_id, l.menu.id, -l.qty, balance, 'sale', ref, req.user.id, nowISO());
         }
       }
+      /* Store cash NET of change handed back, so the drawer expectation and the tender
+         reports reflect money that actually stayed in the till. */
+      let changeLeft = change;
+      for (let i = payments.length - 1; i >= 0; i--) {
+        if (payments[i].method !== 'cash' || changeLeft <= 0) continue;
+        const take = Math.min(changeLeft, payments[i].amount);
+        payments[i].amount = money(payments[i].amount - take);
+        changeLeft = money(changeLeft - take);
+      }
       for (const p of payments) insPay.run(orderId, p.method, p.amount, p.reference, nowISO());
 
       if (customer) {
@@ -799,6 +808,9 @@ module.exports = function register(app, ctx) {
   /* Denominations are optional but they are what makes a cash-up       */
   /* defensible — the operator counts notes, not a single number.       */
   const DENOMS = [100, 50, 20, 10, 5, 2, 1, 0.5, 0.25, 0.1];
+
+  app.locals.shiftTotals = shiftTotals;
+  app.locals.methodTotals = methodTotals;
 
   function denominationTotal(denoms) {
     if (!denoms || typeof denoms !== 'object') return null;
