@@ -128,7 +128,7 @@ module.exports = function register(app, ctx) {
   // Public: what the login screen shows. Only active brands that have a live premises.
   app.get('/api/brands', (req, res) => {
     const rows = db.prepare(
-      `SELECT b.id, b.name, b.color, b.tagline FROM brands b
+      `SELECT b.id, b.name, b.color, b.tagline, b.logo FROM brands b
        WHERE b.active = 1 AND EXISTS (SELECT 1 FROM premises p WHERE p.brand_id = b.id AND p.active = 1)
        ORDER BY b.name`).all();
     res.json(rows);
@@ -149,7 +149,16 @@ module.exports = function register(app, ctx) {
     const style = b.receipt_style !== undefined ? String(b.receipt_style) : existing.receipt_style;
     if (!RECEIPT_STYLES.includes(style)) return { error: 'Receipt style must be bold, classic or minimal' };
     const text = (v, cur, max) => (v === undefined ? cur : (String(v).trim().slice(0, max) || null));
+    // Logo: a small image sent as a data URI (png / jpeg / webp / svg). '' clears it.
+    let logo = existing.logo || null;
+    if (b.logo !== undefined) {
+      if (!b.logo) logo = null;
+      else if (typeof b.logo === 'string' && b.logo.length <= 180000
+        && /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(b.logo)) logo = b.logo;
+      else return { error: 'Logo must be a PNG, JPEG, WebP or SVG image under about 130 KB' };
+    }
     return {
+      logo,
       name,
       business_type: vt,
       color: b.color !== undefined ? cleanColor(b.color, existing.color) : existing.color,
@@ -173,9 +182,9 @@ module.exports = function register(app, ctx) {
     }
     const id = db.prepare(
       `INSERT INTO brands (name, business_type, color, tagline, receipt_style, receipt_footer,
-        active, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)`
+        active, created_by, created_at, logo) VALUES (?,?,?,?,?,?,?,?,?,?)`
     ).run(v.name, v.business_type, v.color, v.tagline, v.receipt_style, v.receipt_footer,
-      v.active, req.user.id, nowISO()).lastInsertRowid;
+      v.active, req.user.id, nowISO(), v.logo).lastInsertRowid;
 
     // Optional starter menu written together with the brand.
     if (Array.isArray(req.body.items) && req.body.items.length) {
@@ -197,9 +206,9 @@ module.exports = function register(app, ctx) {
     db.transaction(() => {
       db.prepare(
         `UPDATE brands SET name=?, business_type=?, color=?, tagline=?, receipt_style=?,
-          receipt_footer=?, active=?, updated_at=? WHERE id=?`
+          receipt_footer=?, active=?, updated_at=?, logo=? WHERE id=?`
       ).run(v.name, v.business_type, v.color, v.tagline, v.receipt_style, v.receipt_footer,
-        v.active, nowISO(), id);
+        v.active, nowISO(), v.logo, id);
       // premises.brand is a denormalised label kept in step with the brand row.
       db.prepare('UPDATE premises SET brand = ? WHERE brand_id = ?').run(v.name, id);
     })();

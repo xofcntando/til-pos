@@ -1,0 +1,50 @@
+/* TIL v5 - logos, background watermark, offline pill, procurement */
+
+/* ------------------------------ logos ---------------------------------- */
+#boot .boot-logo { width: 72px; height: 72px; border-radius: 18px; animation: pulse 1.4s ease-in-out infinite; box-shadow: 0 10px 40px var(--brand-glow, rgba(255,122,24,.35)); }
+.brand-mark-img { width: 52px; height: 52px; border-radius: 14px; box-shadow: 0 6px 24px var(--brand-glow, rgba(255,122,24,.3)); }
+.tb-mark-img { width: 34px; height: 34px; border-radius: 9px; display: block; }
+.bm-img { width: 34px; height: 34px; border-radius: 9px; display: block; }
+.bb-logo { display: block; margin: 0 auto 4px; max-height: 40px; max-width: 150px; object-fit: contain; }
+.logo-pick { display: flex; align-items: center; gap: 12px; }
+.logo-prev { width: 64px; height: 64px; border-radius: 12px; border: 1px dashed var(--line); display: grid; place-items: center; overflow: hidden; background: var(--bg-2, transparent); }
+.logo-prev img { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+/* --------------------- background logo watermark ----------------------- */
+/* --wm-img is set from JS: the premises' brand logo, else the TIL logo.   */
+.wm-host { position: relative; isolation: isolate; }
+.wm-host::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background-image: var(--wm-img, url('/logo.svg'));
+  background-repeat: no-repeat; background-position: center 55%;
+  background-size: min(46vmin, 440px);
+  opacity: .055;
+}
+[data-theme="daylight"] .wm-host::before { opacity: .09; }
+.login-aside.wm-host::before { background-position: 85% 88%; background-size: min(60vmin, 520px); opacity: .07; }
+
+/* ------------------------ offline status pill -------------------------- */
+.net-pill { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: transparent; color: var(--text-dim, var(--text)); font: 600 12px Inter, sans-serif; padding: 5px 11px; border-radius: 99px; cursor: pointer; margin-right: 6px; white-space: nowrap; }
+.net-pill i { width: 8px; height: 8px; border-radius: 50%; background: #2fbf8f; }
+.net-pill.warn i { background: #f5a300; animation: pulse 1.2s infinite; }
+.net-pill.off { border-color: #f5a300; color: #f5a300; }
+.net-pill.off i { background: #f5a300; }
+.net-pill.bad { border-color: #e0453a; color: #e0453a; }
+.net-pill.bad i { background: #e0453a; }
+.oq-list { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow: auto; }
+.oq-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--line-soft, var(--line)); border-radius: 10px; }
+.oq-row.failed { border-color: #e0453a; }
+.oq-meta { display: block; font-size: 12px; color: var(--text-faint); }
+.oq-err { color: #e0453a; font-size: 12px; margin-top: 3px; }
+
+/* ----------------------------- procurement ----------------------------- */
+.pr-tabs { display: flex; gap: 6px; margin: 4px 0 16px; flex-wrap: wrap; }
+.pr-tabs button { border: 1px solid var(--line); background: transparent; color: var(--text); padding: 7px 14px; border-radius: 99px; font: 600 13px Inter, sans-serif; cursor: pointer; }
+.pr-tabs button.on { background: var(--brand, #ff7a18); border-color: transparent; color: #1a1005; }
+.urg { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 99px; text-transform: uppercase; letter-spacing: .04em; }
+.urg.stockout { background: #e0453a; color: #fff; }
+.urg.critical { background: #f5a300; color: #1a1005; }
+.urg.low { background: rgba(245,163,0,.18); color: #f5a300; }
+.pr-qty { width: 84px; text-align: right; }
+.pr-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.trend-up { color: #2fbf8f; } .trend-down { color: #e0453a; }

@@ -1840,6 +1840,7 @@ async function viewAudit(content) {
 
 async function logout() {
   try { await api('/api/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
+  try { if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('clear-data'); } catch (e) { /* ignore */ }
   state.user = null;
   state.cart.clear();
   state.shift = null;

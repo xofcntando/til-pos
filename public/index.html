@@ -4,6 +4,8 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
 <meta name="theme-color" content="#0b0e13" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
 <meta name="description" content="TIL — multi-premises till operator system for Chicken Inn, Chicken Slice, Pizza Inn, Creamy Inn and Baker's Inn." />
 <meta name="author" content="NK-Mods x Ntandomods" />
 <title>TIL · Till Operator System</title>
@@ -13,11 +15,13 @@
 <link rel="stylesheet" href="styles.css" />
 <link rel="stylesheet" href="v3.css" />
 <link rel="stylesheet" href="v4.css" />
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ff7a18'/%3E%3Ctext x='32' y='43' font-family='Arial' font-size='26' font-weight='bold' text-anchor='middle' fill='%231a1005'%3ETIL%3C/text%3E%3C/svg%3E" />
+<link rel="stylesheet" href="v5.css" />
+<link rel="icon" type="image/svg+xml" href="/logo.svg" />
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
 </head>
 <body>
 
-<div id="boot"><div class="boot-mark">TIL</div></div>
+<div id="boot"><img class="boot-logo" src="/logo.svg" alt="TIL" width="72" height="72" /></div>
 
 <!-- ==================================================================
      LOGIN — the only screen an ordinary operator ever sees.
@@ -26,7 +30,7 @@
 <section id="login" class="hidden">
   <aside class="login-aside">
     <div class="brand-lockup">
-      <div class="brand-mark">TIL</div>
+      <img class="brand-mark-img" src="/logo.svg" alt="TIL" width="52" height="52" />
       <div>
         <div class="brand-name">TIL</div>
         <div class="brand-sub">Till Operator System</div>
@@ -123,7 +127,7 @@
 <section id="till" class="hidden">
   <header class="topbar">
     <div class="tb-brand">
-      <div class="tb-mark">TIL</div>
+      <img class="tb-mark-img" src="/logo.svg" alt="TIL" width="34" height="34" />
       <div>
         <div class="tb-title">Till Operator</div>
         <div class="tb-sub">NK-Mods x Ntandomods</div>
@@ -184,7 +188,7 @@
 <section id="kitchen" class="hidden">
   <header class="topbar">
     <div class="tb-brand">
-      <div class="tb-mark">TIL</div>
+      <img class="tb-mark-img" src="/logo.svg" alt="TIL" width="34" height="34" />
       <div>
         <div class="tb-title">Kitchen Display</div>
         <div class="tb-sub">NK-Mods x Ntandomods</div>
@@ -234,7 +238,7 @@
 <section id="backoffice" class="hidden">
   <nav class="bo-sidebar">
     <div class="bo-side-brand">
-      <div class="bm">TIL</div>
+      <img class="bm-img" src="/logo.svg" alt="TIL" width="34" height="34" />
       <div>
         <div class="bt">Back Office</div>
         <div class="bs" id="boScopeLabel">Group view</div>
@@ -249,6 +253,7 @@
     <button class="bo-nav-item" data-view="staff"><span class="ni">☺</span> Staff</button>
     <button class="bo-nav-item" data-view="menu"><span class="ni">▤</span> Menu</button>
     <button class="bo-nav-item" data-view="inventory"><span class="ni">▦</span> Inventory</button>
+    <button class="bo-nav-item" data-view="procurement"><span class="ni">⇩</span> Procurement</button>
     <button class="bo-nav-item" data-view="customers"><span class="ni">☺</span> Customers</button>
     <button class="bo-nav-item" data-view="promotions"><span class="ni">％</span> Promotions</button>
     <button class="bo-nav-item" data-view="cash"><span class="ni">◫</span> Cash control</button>
@@ -260,7 +265,7 @@
     <button class="bo-nav-item" data-view="audit"><span class="ni">⚑</span> Audit trail</button>
     <div class="bo-side-foot">
       <div class="credit">
-        <strong>TIL</strong> v4.0<br />Built by NK-Mods x Ntandomods
+        <strong>TIL</strong> v5.0<br />Built by NK-Mods x Ntandomods
       </div>
       <button class="btn btn-ghost btn-sm btn-block admin-only-btn" id="boBackup" style="display:none">Download backup</button>
       <button class="btn btn-ghost btn-sm btn-block" id="boLogout">Sign out</button>
@@ -297,5 +302,7 @@
 <script src="app.js"></script>
 <script src="v3.js"></script>
 <script src="v4.js"></script>
+<script src="v5.js"></script>
+<script src="offline.js"></script>
 </body>
 </html>

@@ -62,6 +62,34 @@ New API: `GET /api/brands` (public), `/api/manage/brands[/:id[/items|/sync]]` (a
 `GET /api/turnover`, `/api/turnover/export.csv`, `/api/turnover/targets`, `/api/expenses`,
 `/api/profit-loss`, `GET /api/admin/backup`. Managers stay locked to their own premises.
 
+### v5 additions
+- **Offline-first till.** If the connection drops mid-shift the till keeps selling. Each sale is saved
+  on the device (IndexedDB) with a client-made id and the time it was actually rung, shown in a
+  live **Online / Offline / Syncing** pill in the till header, and replayed automatically when the
+  network returns. The server treats the client id as an idempotency key (`orders.client_id`), so a
+  retry, a timeout or a double sync can never book the same sale twice. Offline sales keep their real
+  time and business date, never get refused for stock (stock floors at zero and shows up in the
+  reorder list) and attach to the open shift. Tap the pill to see the queue, retry or discard.
+  A service worker (`sw.js`) caches the app shell and last-known menu so a reload still opens the till,
+  and the app is installable (`manifest.webmanifest`). Signing in still needs a connection, and
+  sign-out clears the cached session data.
+- **Smart procurement.** New **Procurement** tab: suppliers with lead times, a **reorder engine**
+  (sales velocity = 60% last 7 days + 40% last 28 days, against stock, stock already on order, lead
+  time, your "days of cover" target and pack sizes), one-click **draft purchase orders** grouped by
+  supplier, printable POs, and **goods receiving** (partial or full) that books stock movements,
+  keeps a moving-average item cost and can post a "Stock purchases" expense so P&L stays honest.
+  Managers only ever see their own premises.
+- **Logos and background watermark.** A TIL logo (`public/logo.svg`, replace it with your own file to
+  rebrand) is used on the login, till, back office, favicon, app icons and printed documents. Each
+  brand can have its own **logo** (Brands tab, upload PNG / JPEG / WebP / SVG): it appears on the
+  receipt banner, the printable invoice and as a faint **background watermark** behind the till menu,
+  the login panel and the back office.
+
+New API: `GET/POST/PATCH /api/procurement/suppliers`, `PATCH /api/procurement/items/:id`,
+`GET /api/procurement/suggestions|summary`, `GET/POST /api/procurement/orders`,
+`POST /api/procurement/orders/auto`, `POST /api/procurement/orders/:id/send|receive|cancel`,
+`GET /procurement/po/:id` (printable). `POST /api/checkout` now accepts `client_id` and `offline_at`.
+
 ### Cross-cutting
 - **Hard premises isolation.** A user is bound to exactly one premises and the *server* — not
   the interface — refuses every request for another store. Query parameters like
@@ -171,11 +199,14 @@ any phone at the counter.
 til-pos/
 ├── server/
 │   ├── index.js      Express app, all routes, auth, scoping, audit
+│   ├── api5.js       v5 procurement (suppliers, reorder engine, purchase orders)
+│   ├── schema5.js    v5 additive migration
 │   ├── db.js         Schema, migrations (PRAGMA user_version), brand menu templates
 │   └── helpers.js    Timezone-aware dates, hashing, ids, money rounding
 ├── public/
 │   ├── index.html    All screens in one document
 │   ├── app.js        SPA logic
+│   ├── v5.js / offline.js / sw.js   procurement UI, offline queue, service worker
 │   └── styles.css    Theme tokens + layout
 ├── render.yaml       Render blueprint (web service + persistent disk)
 └── package.json

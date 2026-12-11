@@ -127,6 +127,36 @@ module.exports = function register(app, ctx) {
     const items = Array.isArray(b.items) ? b.items : [];
     if (!items.length) return fail(res, 400, 'Cart is empty');
 
+    /* Offline-first till: a sale rung with no signal carries a client-made id
+       and its real timestamp. Replaying the same id never creates a second
+       sale, so a flaky connection cannot double-charge or double-count. */
+    const clientId = /^[A-Za-z0-9_-]{8,64}$/.test(String(b.client_id || '')) ? String(b.client_id) : null;
+    if (clientId) {
+      const dup = db.prepare('SELECT * FROM orders WHERE premises_id = ? AND client_id = ?')
+        .get(req.user.premises_id, clientId);
+      if (dup) {
+        return res.json({
+          order: dup,
+          items: db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(dup.id),
+          payments: db.prepare('SELECT * FROM order_payments WHERE order_id = ?').all(dup.id),
+          change_due: dup.change_due,
+          invoice_url: `/invoice/${dup.invoice_token}`,
+          loyalty: null,
+          duplicate: true
+        });
+      }
+    }
+    let offlineAt = null;
+    if (clientId && b.offline_at) {
+      const t = new Date(b.offline_at);
+      const age = Date.now() - t.getTime();
+      if (!Number.isNaN(t.getTime()) && age > -5 * 60000 && age < 7 * 86400000) {
+        offlineAt = t.toISOString();
+      }
+    }
+    const saleDate = offlineAt ? new Date(offlineAt) : new Date();
+    const saleBizDate = bizDate(saleDate);
+
     const shift = db.prepare(
       `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
     ).get(req.user.id);
@@ -153,7 +183,7 @@ module.exports = function register(app, ctx) {
     }
 
     for (const l of lines) {
-      if (l.menu.track_stock && Number(l.menu.stock_qty) < l.qty) {
+      if (!offlineAt && l.menu.track_stock && Number(l.menu.stock_qty) < l.qty) {
         return fail(res, 409, `Not enough stock for ${l.menu.name} — ${l.menu.stock_qty} left`);
       }
     }
@@ -253,10 +283,11 @@ module.exports = function register(app, ctx) {
           biz_date, biz_hour, subtotal, discount, total, payment_method, tendered, change_due,
           status, kitchen_status, note, order_type, table_no, customer_id, tax_amount,
           service_charge, delivery_fee, rider, promo_code, loyalty_earned, loyalty_redeemed,
-          cost_total)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'paid','new',?,?,?,?,?,?,?,?,?,?,?,?)`
-      ).run(ref, invoiceToken, req.user.premises_id, shift.id, req.user.id, nowISO(),
-        bizDate(), bizHour(), subtotal, discount, total, method, paid, change,
+          cost_total, client_id, offline_at, synced_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'paid','new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).run(ref, invoiceToken, req.user.premises_id, shift.id, req.user.id,
+        offlineAt || nowISO(),
+        saleBizDate, bizHour(saleDate), subtotal, discount, total, method, paid, change,
         String(b.note || '').slice(0, 300) || null,
         orderType,
         String(b.table_no || '').slice(0, 12) || null,
@@ -264,7 +295,8 @@ module.exports = function register(app, ctx) {
         taxAmount, serviceCharge, deliveryFee,
         String(b.rider || '').slice(0, 60) || null,
         promo ? promo.code : null,
-        loyaltyEarned, loyaltyRedeemed, costTotal);
+        loyaltyEarned, loyaltyRedeemed, costTotal,
+        clientId, offlineAt, offlineAt ? nowISO() : null);
 
       const orderId = info.lastInsertRowid;
 
@@ -284,7 +316,7 @@ module.exports = function register(app, ctx) {
       for (const l of lines) {
         insItem.run(orderId, l.menu.id, l.menu.name, l.menu.price, l.qty, l.lineTotal);
         if (l.menu.track_stock) {
-          const balance = money(Number(l.menu.stock_qty) - l.qty);
+          const balance = money(Math.max(0, Number(l.menu.stock_qty) - l.qty));
           db.prepare('UPDATE menu_items SET stock_qty = ? WHERE id = ?').run(balance, l.menu.id);
           insMove.run(req.user.premises_id, l.menu.id, -l.qty, balance, 'sale', ref, req.user.id, nowISO());
         }
@@ -459,7 +491,7 @@ module.exports = function register(app, ctx) {
     const scope = resolveScope(req.user, req.query.premises_id);
     const s = scopeClause(scope, 'm.premises_id');
     const rows = db.prepare(
-      `SELECT m.id, m.premises_id, m.category, m.name, m.sku, m.price, m.cost,
+      `SELECT m.id, m.premises_id, m.category, m.name, m.sku, m.price, m.cost, m.supplier_id, m.pack_size,
               m.stock_qty, m.low_stock_at, m.track_stock, m.active,
               p.code AS premises_code,
               CASE WHEN m.track_stock = 1 AND m.stock_qty <= m.low_stock_at THEN 1 ELSE 0 END AS low
