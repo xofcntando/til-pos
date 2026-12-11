@@ -503,6 +503,24 @@ app.post('/api/orders', requireRole('operator'), (req, res) => {
   res.json({ order, items: orderItems, invoice_url: `/invoice/${invoiceToken}` });
 });
 
+app.post('/api/orders/:id/void', requireRole('operator'), (req, res) => {
+  const id = Number(req.params.id);
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  if (!order || order.premises_id !== req.user.premises_id) return fail(res, 404, 'Order not found');
+  if (order.biz_date !== bizDate()) return fail(res, 409, 'Only today\'s sales can be voided at the till');
+  if (order.status === 'void') return fail(res, 409, 'Order already void');
+  const reason = String((req.body || {}).reason || '').trim().slice(0, 200);
+  if (reason.length < 3) return fail(res, 400, 'Give a reason for the void');
+  const pin = String((req.body || {}).manager_pin || '');
+  if (!pin) return res.status(403).json({ error: 'Manager PIN needed to void a sale', needs_pin: true });
+  const a = findApprover(req, req.user.premises_id, pin);
+  if (a.locked) return fail(res, 429, 'Too many wrong PINs. Try again in a few minutes.');
+  if (!a.user) return res.status(403).json({ error: 'Wrong manager PIN', needs_pin: true });
+  db.prepare('UPDATE orders SET status = ? WHERE id = ?').run('void', id);
+  audit(req.user, 'VOID', `${order.ref} voided at till by ${req.user.username}, approved by ${a.user.username}: ${reason}`, order.total, order.premises_id);
+  res.json({ ok: true, ref: order.ref });
+});
+
 app.get('/api/orders/mine', requireRole('operator'), (req, res) => {
   const rows = db.prepare(
     `SELECT * FROM orders WHERE operator_id = ? AND biz_date = ? ORDER BY id DESC LIMIT 100`

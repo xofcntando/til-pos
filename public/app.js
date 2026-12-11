@@ -775,6 +775,30 @@ async function completeSale() {
   }
 }
 
+async function showMySales() {
+  let rows = [];
+  try { rows = await api('/api/orders/mine'); } catch (e) { toast(e.message, 'bad'); return; }
+  const body = rows.length ? rows.map((o) => `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px">
+      <div><b class="mono">${esc(o.ref)}</b> <span style="color:var(--text-faint)">${new Date(o.created_at).toLocaleTimeString('en-GB')} · ${esc(o.payment_method)}</span>
+        ${o.status === 'void' ? '<span class="pill bad">VOID</span>' : ''}</div>
+      <div style="display:flex;gap:8px;align-items:center"><span class="mono">${money(o.total)}</span>
+        ${o.status === 'void' ? '' : `<button class="btn btn-ghost btn-sm" data-void="${o.id}" data-ref="${esc(o.ref)}">Void</button>`}</div>
+    </div>`).join('') : '<p>No sales yet today.</p>';
+  openModal({ title: 'My sales today', subtitle: 'Voids need a manager PIN', body, footer: '<button class="btn btn-primary" data-close>Close</button>' });
+  document.querySelectorAll('[data-void]').forEach((b) => b.addEventListener('click', async () => {
+    const reason = window.prompt('Reason for voiding ' + b.dataset.ref + '?');
+    if (!reason) return;
+    const pin = window.prompt('Manager enter your PIN to approve:');
+    if (!pin) return;
+    try {
+      await api('/api/orders/' + b.dataset.void + '/void', { method: 'POST', body: { reason, manager_pin: pin } });
+      toast(b.dataset.ref + ' voided', 'ok');
+      showMySales();
+    } catch (e) { toast(e.message, 'bad', 4500); }
+  }));
+}
+
 function showReceipt(res) {
   const o = res.order;
   const change = o.change_due || 0;
@@ -1902,6 +1926,7 @@ async function boot() {
   $('#boAccount').addEventListener('click', openAccountModal);
 
   $('#shiftBtn').addEventListener('click', showShiftPanel);
+  $('#salesBtn').addEventListener('click', showMySales);
   $('#kRefresh').addEventListener('click', loadKitchen);
 
   $('#clearCart').addEventListener('click', () => {
