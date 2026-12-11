@@ -106,6 +106,7 @@ module.exports = function mountOps(app, { requireAdmin, requireBackOffice, requi
       name: String(b.name || 'Till').slice(0, 30), kind: req.user.role === 'kitchen' ? 'kitchen' : 'till',
       user: req.user.full_name || req.user.username,
       printer: ['auto', 'manual'].includes(b.printer) ? b.printer : 'manual',
+      printer_state: ['ready','low_paper','no_paper','cover_open','offline','error','unknown','disconnected'].includes(b.printer_state) ? b.printer_state : 'disconnected',
       last_print: Number(b.last_print) || null, seen: Date.now()
     });
     res.json({ ok: true });

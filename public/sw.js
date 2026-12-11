@@ -2,13 +2,13 @@
    offline still opens the till. Sales themselves are queued by offline.js. */
 'use strict';
 
-const VERSION = 'ntando-v5-5';
+const VERSION = 'ntando-v5-6';
 const SHELL = `${VERSION}-shell`;
 const DATA = `${VERSION}-data`;
 
 const SHELL_FILES = [
   '/', '/index.html', '/styles.css', '/v3.css', '/v4.css', '/v5.css',
-  '/app.js', '/v3.js', '/v4.js', '/v5.js', '/offline.js', '/status.js', '/ready.js', '/staff.js',
+  '/app.js', '/v3.js', '/v4.js', '/v5.js', '/offline.js', '/printer.js', '/status.js', '/ready.js', '/staff.js',
   '/logo.svg', '/logo-mark.svg', '/manifest.webmanifest', '/icons/icon-192.png'
 ];
 
