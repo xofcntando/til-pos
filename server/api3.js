@@ -43,8 +43,8 @@ module.exports = function register(app, ctx) {
     return scope === null ? { sql: '1=1', params: [] } : { sql: `${col} = ?`, params: [scope] };
   }
 
-  function premisesById(id) {
-    return db.prepare('SELECT * FROM premises WHERE id = ?').get(id);
+  async function premisesById(id) {
+    return await db.prepare('SELECT * FROM premises WHERE id = ?').get(id);
   }
 
   /* ------------------------------------------------------------------ */
@@ -57,8 +57,8 @@ module.exports = function register(app, ctx) {
     res.json(Object.keys(ORDER_TYPES).map((k) => ({ key: k, label: ORDER_TYPES[k] })));
   });
 
-  app.get('/api/config/:premisesId', (req, res) => {
-    const p = premisesById(Number(req.params.premisesId));
+  app.get('/api/config/:premisesId', async (req, res) => {
+    const p = await premisesById(Number(req.params.premisesId));
     if (!p || !p.active) return fail(res, 404, 'Premises not found');
     const v = getVertical(p.business_type);
     res.json({
@@ -85,16 +85,16 @@ module.exports = function register(app, ctx) {
   /* Checkout                                                            */
   /* ------------------------------------------------------------------ */
 
-  function nextRef(code, premisesId) {
+  async function nextRef(code, premisesId) {
     const d = bizDate().replace(/-/g, '');
-    const n = db.prepare('SELECT COUNT(*) AS c FROM orders WHERE premises_id = ? AND biz_date = ?')
-      .get(premisesId, bizDate()).c + 1;
+    const n = (await db.prepare('SELECT COUNT(*) AS c FROM orders WHERE premises_id = ? AND biz_date = ?')
+      .get(premisesId, bizDate())).c + 1;
     return `${code}-${d}-${String(n).padStart(4, '0')}`;
   }
 
-  function activePromo(premisesId, code) {
+  async function activePromo(premisesId, code) {
     const today = bizDate();
-    const p = db.prepare(
+    const p = await db.prepare(
       `SELECT * FROM promotions WHERE premises_id = ? AND UPPER(code) = ? AND active = 1`
     ).get(premisesId, String(code).trim().toUpperCase());
     if (!p) return null;
@@ -104,10 +104,10 @@ module.exports = function register(app, ctx) {
     return p;
   }
 
-  function fireWebhooks(premisesId, event, payload) {
+  async function fireWebhooks(premisesId, event, payload) {
     let hooks = [];
     try {
-      hooks = db.prepare('SELECT * FROM webhooks WHERE active = 1 AND (premises_id IS NULL OR premises_id = ?)')
+      hooks = await db.prepare('SELECT * FROM webhooks WHERE active = 1 AND (premises_id IS NULL OR premises_id = ?)')
         .all(premisesId);
     } catch (e) { return; }
     for (const h of hooks) {
@@ -122,7 +122,7 @@ module.exports = function register(app, ctx) {
     }
   }
 
-  app.post('/api/checkout', requireRole('operator'), (req, res) => {
+  app.post('/api/checkout', requireRole('operator'), async (req, res) => {
     const b = req.body || {};
     const items = Array.isArray(b.items) ? b.items : [];
     if (!items.length) return fail(res, 400, 'Cart is empty');
@@ -132,13 +132,13 @@ module.exports = function register(app, ctx) {
        sale, so a flaky connection cannot double-charge or double-count. */
     const clientId = /^[A-Za-z0-9_-]{8,64}$/.test(String(b.client_id || '')) ? String(b.client_id) : null;
     if (clientId) {
-      const dup = db.prepare('SELECT * FROM orders WHERE premises_id = ? AND client_id = ?')
+      const dup = await db.prepare('SELECT * FROM orders WHERE premises_id = ? AND client_id = ?')
         .get(req.user.premises_id, clientId);
       if (dup) {
         return res.json({
           order: dup,
-          items: db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(dup.id),
-          payments: db.prepare('SELECT * FROM order_payments WHERE order_id = ?').all(dup.id),
+          items: await db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(dup.id),
+          payments: await db.prepare('SELECT * FROM order_payments WHERE order_id = ?').all(dup.id),
           change_due: dup.change_due,
           invoice_url: `/invoice/${dup.invoice_token}`,
           loyalty: null,
@@ -157,12 +157,12 @@ module.exports = function register(app, ctx) {
     const saleDate = offlineAt ? new Date(offlineAt) : new Date();
     const saleBizDate = bizDate(saleDate);
 
-    const shift = db.prepare(
+    const shift = await db.prepare(
       `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
     ).get(req.user.id);
     if (!shift) return fail(res, 409, 'Open a shift before ringing sales');
 
-    const premises = premisesById(req.user.premises_id);
+    const premises = await premisesById(req.user.premises_id);
     if (!premises || !premises.active) return fail(res, 403, 'This premises is disabled');
 
     const getItem = db.prepare(
@@ -173,7 +173,7 @@ module.exports = function register(app, ctx) {
     let subtotal = 0;
     let costTotal = 0;
     for (const it of items) {
-      const menu = getItem.get(Number(it.id), req.user.premises_id);
+      const menu = await getItem.get(Number(it.id), req.user.premises_id);
       if (!menu) return fail(res, 400, `Item ${it.id} is not on this premises' menu`);
       if (!offlineAt && menu.sold_out_date === bizDate()) return fail(res, 409, `${menu.name} is sold out`);
       const qty = Math.max(1, Math.min(999, parseInt(it.qty, 10) || 1));
@@ -198,7 +198,7 @@ module.exports = function register(app, ctx) {
     let pricing = { discount: 0, rules: [], price_rule_id: null, lines: [] };
     if (app.locals.til6) {
       try {
-        pricing = app.locals.til6.priceAdjustment(req.user.premises_id, lines.map((l) => ({
+        pricing = await app.locals.til6.priceAdjustment(req.user.premises_id, lines.map((l) => ({
           menu_item_id: l.menu.id,
           category: l.menu.category,
           price: Number(l.menu.price) || 0,
@@ -212,7 +212,7 @@ module.exports = function register(app, ctx) {
 
     let promo = null;
     if (b.promo_code) {
-      promo = activePromo(req.user.premises_id, b.promo_code);
+      promo = await activePromo(req.user.premises_id, b.promo_code);
       if (!promo) return fail(res, 400, 'That promotion code is not valid here');
       if (promo.min_spend > 0 && subtotal < promo.min_spend) {
         return fail(res, 400, `Spend at least ${money(promo.min_spend).toFixed(2)} to use ${promo.code}`);
@@ -232,7 +232,7 @@ module.exports = function register(app, ctx) {
     if (manual > subtotal * limitPct / 100 + 0.001) {
       const pin = String(b.manager_pin || '');
       if (!pin) return res.status(403).json({ error: `Discounts over ${limitPct}% need a manager PIN`, needs_pin: true });
-      const a = app.locals.findApprover(req, req.user.premises_id, pin);
+      const a = await app.locals.findApprover(req, req.user.premises_id, pin);
       if (a.locked) return fail(res, 429, 'Too many wrong PINs. Try again in a few minutes.');
       if (!a.user) return res.status(403).json({ error: 'Wrong manager PIN', needs_pin: true });
       approvedBy = a.user;
@@ -260,10 +260,10 @@ module.exports = function register(app, ctx) {
     /* ------------------------------ loyalty -------------------------- */
     let customer = null;
     if (b.customer_id) {
-      customer = db.prepare('SELECT * FROM customers WHERE id = ? AND premises_id = ?')
+      customer = await db.prepare('SELECT * FROM customers WHERE id = ? AND premises_id = ?')
         .get(Number(b.customer_id), req.user.premises_id);
     } else if (b.customer_phone) {
-      customer = db.prepare('SELECT * FROM customers WHERE phone = ? AND premises_id = ?')
+      customer = await db.prepare('SELECT * FROM customers WHERE phone = ? AND premises_id = ?')
         .get(String(b.customer_phone).trim(), req.user.premises_id);
     }
 
@@ -281,7 +281,7 @@ module.exports = function register(app, ctx) {
     /* ------------------------------ payments ------------------------- */
     let payments;
     if (Array.isArray(b.payments) && b.payments.length) {
-      const fxRows = db.prepare('SELECT currency, rate FROM fx_rates').all();
+      const fxRows = await db.prepare('SELECT currency, rate FROM fx_rates').all();
       const fxRate = (c) => { const r = fxRows.find((x) => x.currency === c); return r && r.rate > 0 ? Number(r.rate) : null; };
       payments = [];
       for (const p of b.payments) {
@@ -323,13 +323,13 @@ module.exports = function register(app, ctx) {
     const change = money(Math.max(0, paid - total));
     const method = payments.length > 1 ? 'split' : payments[0].method;
 
-    const ref = nextRef(premises.code, req.user.premises_id);
+    const ref = await nextRef(premises.code, req.user.premises_id);
     const invoiceToken = uid(16);
     const loyaltyEarned = customer
       ? Math.floor(total * (Number(premises.loyalty_rate) || 0)) : 0;
 
-    const tx = db.transaction(() => {
-      const info = db.prepare(
+    const tx = db.transaction(async () => {
+      const info = await db.prepare(
         `INSERT INTO orders (ref, invoice_token, premises_id, shift_id, operator_id, created_at,
           biz_date, biz_hour, subtotal, discount, total, payment_method, tendered, change_due,
           status, kitchen_status, note, order_type, table_no, customer_id, tax_amount,
@@ -365,11 +365,11 @@ module.exports = function register(app, ctx) {
       );
 
       for (const l of lines) {
-        insItem.run(orderId, l.menu.id, l.menu.name, l.menu.price, l.qty, l.lineTotal);
+        await insItem.run(orderId, l.menu.id, l.menu.name, l.menu.price, l.qty, l.lineTotal);
         if (l.menu.track_stock) {
           const balance = money(Math.max(0, Number(l.menu.stock_qty) - l.qty));
-          db.prepare('UPDATE menu_items SET stock_qty = ? WHERE id = ?').run(balance, l.menu.id);
-          insMove.run(req.user.premises_id, l.menu.id, -l.qty, balance, 'sale', ref, req.user.id, nowISO());
+          await db.prepare('UPDATE menu_items SET stock_qty = ? WHERE id = ?').run(balance, l.menu.id);
+          await insMove.run(req.user.premises_id, l.menu.id, -l.qty, balance, 'sale', ref, req.user.id, nowISO());
         }
       }
       /* Store cash NET of change handed back, so the drawer expectation and the tender
@@ -384,10 +384,10 @@ module.exports = function register(app, ctx) {
       }
       // Change still owed (customer paid in ZiG/ZAR) is handed back in USD from the USD drawer.
       if (changeLeft > 0) payments.push({ method: 'cash', amount: -changeLeft, currency: 'USD', orig_amount: -changeLeft, rate: 1, reference: 'change' });
-      for (const p of payments) insPay.run(orderId, p.method, p.amount, p.reference, nowISO(), p.currency || 'USD', p.orig_amount, p.rate || 1);
+      for (const p of payments) await insPay.run(orderId, p.method, p.amount, p.reference, nowISO(), p.currency || 'USD', p.orig_amount, p.rate || 1);
 
       if (customer) {
-        db.prepare(
+        await db.prepare(
           `UPDATE customers SET visits = visits + 1, spend = ?, points = ?, last_visit = ?
            WHERE id = ?`
         ).run(money(Number(customer.spend) + total),
@@ -396,21 +396,21 @@ module.exports = function register(app, ctx) {
       }
 
       if (promo) {
-        db.prepare('UPDATE promotions SET uses = uses + 1 WHERE id = ?').run(promo.id);
+        await db.prepare('UPDATE promotions SET uses = uses + 1 WHERE id = ?').run(promo.id);
       }
 
       return orderId;
     });
 
-    const orderId = tx();
-    audit(req.user, 'SALE', `${ref} ${method} ${lines.length} line(s)`, total);
-    if (approvedBy) audit(req.user, 'DISCOUNT_APPROVED', `${ref} discount ${manual.toFixed(2)} of ${subtotal.toFixed(2)} approved by ${approvedBy.username}`, manual);
+    const orderId = await tx();
+    await audit(req.user, 'SALE', `${ref} ${method} ${lines.length} line(s)`, total);
+    if (approvedBy) await audit(req.user, 'DISCOUNT_APPROVED', `${ref} discount ${manual.toFixed(2)} of ${subtotal.toFixed(2)} approved by ${approvedBy.username}`, manual);
 
-    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-    const orderItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
-    const orderPayments = db.prepare('SELECT * FROM order_payments WHERE order_id = ?').all(orderId);
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+    const orderItems = await db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
+    const orderPayments = await db.prepare('SELECT * FROM order_payments WHERE order_id = ?').all(orderId);
 
-    fireWebhooks(req.user.premises_id, 'sale', {
+    await fireWebhooks(req.user.premises_id, 'sale', {
       ref, total, order_type: orderType, items: orderItems.length, method
     });
 
@@ -418,7 +418,7 @@ module.exports = function register(app, ctx) {
     let fiscalNo = null;
     if (app.locals.til6) {
       try {
-        const hook = app.locals.til6.afterSale({
+        const hook = await app.locals.til6.afterSale({
           orderId, user: req.user, premises, ref, total, method, pricing
         });
         fiscalNo = hook ? hook.fiscal_no : null;
@@ -428,7 +428,7 @@ module.exports = function register(app, ctx) {
     }
 
     res.json({
-      order: db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId),
+      order: await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId),
       items: orderItems, payments: orderPayments,
       change_due: change,
       invoice_url: `/invoice/${invoiceToken}`,
@@ -442,9 +442,9 @@ module.exports = function register(app, ctx) {
   /* Refunds                                                             */
   /* ------------------------------------------------------------------ */
 
-  app.post('/api/backoffice/orders/:id/refund', requireBackOffice, (req, res) => {
+  app.post('/api/backoffice/orders/:id/refund', requireBackOffice, async (req, res) => {
     const id = Number(req.params.id);
-    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
     if (!order) return fail(res, 404, 'Order not found');
     if (scopeOf(req.user) !== null && Number(order.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That order belongs to another premises');
@@ -460,20 +460,20 @@ module.exports = function register(app, ctx) {
 
     const newRefunded = money(Number(order.refunded || 0) + amount);
     const full = newRefunded >= Number(order.total) - 0.005;
-    db.prepare('UPDATE orders SET refunded = ?, status = ? WHERE id = ?')
+    await db.prepare('UPDATE orders SET refunded = ?, status = ? WHERE id = ?')
       .run(newRefunded, full ? 'refunded' : 'part_refunded', id);
 
-    audit(req.user, 'REFUND', `${order.ref} refund ${amount.toFixed(2)}` +
+    await audit(req.user, 'REFUND', `${order.ref} refund ${amount.toFixed(2)}` +
       (req.body && req.body.reason ? ` — ${String(req.body.reason).slice(0, 120)}` : ''), amount);
 
-    fireWebhooks(order.premises_id, 'refund', { ref: order.ref, amount, full });
+    await fireWebhooks(order.premises_id, 'refund', { ref: order.ref, amount, full });
     if (app.locals.til6) {
       app.locals.til6.events.emit('refund', {
         ref: order.ref, amount, full, by: req.user.username
       }, { premises_id: order.premises_id, actor: req.user.username, amount, ref: order.ref });
     }
 
-    res.json({ order: db.prepare('SELECT * FROM orders WHERE id = ?').get(id) });
+    res.json({ order: await db.prepare('SELECT * FROM orders WHERE id = ?').get(id) });
   });
 
   function b2num(v, d) {
@@ -486,33 +486,33 @@ module.exports = function register(app, ctx) {
   /* Customers & loyalty                                                 */
   /* ------------------------------------------------------------------ */
 
-  app.get('/api/customers', requireBackOffice, (req, res) => {
+  app.get('/api/customers', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const s = scopeClause(scope, 'premises_id');
     const q = String(req.query.q || '').trim();
     let rows;
     if (q) {
-      rows = db.prepare(
+      rows = await db.prepare(
         `SELECT * FROM customers WHERE ${s.sql} AND (name LIKE ? OR phone LIKE ?)
          ORDER BY spend DESC LIMIT 200`
       ).all(...s.params, `%${q}%`, `%${q}%`);
     } else {
-      rows = db.prepare(
+      rows = await db.prepare(
         `SELECT * FROM customers WHERE ${s.sql} ORDER BY spend DESC LIMIT 200`
       ).all(...s.params);
     }
     res.json(rows);
   });
 
-  app.get('/api/customers/lookup', requireRole('operator'), (req, res) => {
+  app.get('/api/customers/lookup', requireRole('operator'), async (req, res) => {
     const phone = String(req.query.phone || '').trim();
     if (!phone) return fail(res, 400, 'phone required');
-    const row = db.prepare('SELECT * FROM customers WHERE phone = ? AND premises_id = ?')
+    const row = await db.prepare('SELECT * FROM customers WHERE phone = ? AND premises_id = ?')
       .get(phone, req.user.premises_id);
     res.json(row || null);
   });
 
-  app.post('/api/customers', requireRole('operator', 'manager', 'admin'), (req, res) => {
+  app.post('/api/customers', requireRole('operator', 'manager', 'admin'), async (req, res) => {
     const b = req.body || {};
     const name = String(b.name || '').trim();
     if (!name) return fail(res, 400, 'Customer name is required');
@@ -523,27 +523,27 @@ module.exports = function register(app, ctx) {
 
     const phone = String(b.phone || '').trim() || null;
     if (phone) {
-      const dupe = db.prepare('SELECT id FROM customers WHERE phone = ? AND premises_id = ?').get(phone, pid);
+      const dupe = await db.prepare('SELECT id FROM customers WHERE phone = ? AND premises_id = ?').get(phone, pid);
       if (dupe) return fail(res, 409, 'A customer with that phone already exists');
     }
-    const info = db.prepare(
+    const info = await db.prepare(
       `INSERT INTO customers (premises_id, name, phone, email, points, visits, spend, notes, created_at)
        VALUES (?,?,?,?,?,0,0,?,?)`
     ).run(pid, name, phone, String(b.email || '').trim() || null,
       Math.max(0, parseInt(b.points, 10) || 0), String(b.notes || '').slice(0, 300) || null, nowISO());
 
-    audit(req.user, 'CUSTOMER_CREATE', `${name}${phone ? ' · ' + phone : ''}`, undefined, pid);
-    res.json({ customer: db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid) });
+    await audit(req.user, 'CUSTOMER_CREATE', `${name}${phone ? ' · ' + phone : ''}`, undefined, pid);
+    res.json({ customer: await db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid) });
   });
 
-  app.patch('/api/customers/:id', requireBackOffice, (req, res) => {
-    const c = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.params.id));
+  app.patch('/api/customers/:id', requireBackOffice, async (req, res) => {
+    const c = await db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.params.id));
     if (!c) return fail(res, 404, 'Customer not found');
     if (scopeOf(req.user) !== null && Number(c.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That customer belongs to another premises');
     }
     const b = req.body || {};
-    db.prepare(
+    await db.prepare(
       `UPDATE customers SET name = ?, phone = ?, email = ?, points = ?, notes = ? WHERE id = ?`
     ).run(
       b.name !== undefined ? String(b.name).trim() : c.name,
@@ -553,16 +553,16 @@ module.exports = function register(app, ctx) {
       b.notes !== undefined ? (String(b.notes).slice(0, 300) || null) : c.notes,
       c.id
     );
-    res.json({ customer: db.prepare('SELECT * FROM customers WHERE id = ?').get(c.id) });
+    res.json({ customer: await db.prepare('SELECT * FROM customers WHERE id = ?').get(c.id) });
   });
 
-  app.get('/api/customers/:id', requireBackOffice, (req, res) => {
-    const c = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.params.id));
+  app.get('/api/customers/:id', requireBackOffice, async (req, res) => {
+    const c = await db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.params.id));
     if (!c) return fail(res, 404, 'Customer not found');
     if (scopeOf(req.user) !== null && Number(c.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That customer belongs to another premises');
     }
-    const orders = db.prepare(
+    const orders = await db.prepare(
       'SELECT id, ref, created_at, total, order_type, status FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 50'
     ).all(c.id);
     res.json({ customer: c, orders });
@@ -572,10 +572,10 @@ module.exports = function register(app, ctx) {
   /* Inventory                                                           */
   /* ------------------------------------------------------------------ */
 
-  app.get('/api/inventory', requireBackOffice, (req, res) => {
+  app.get('/api/inventory', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const s = scopeClause(scope, 'm.premises_id');
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT m.id, m.premises_id, m.category, m.name, m.sku, m.price, m.cost, m.supplier_id, m.pack_size,
               m.stock_qty, m.low_stock_at, m.track_stock, m.active,
               p.code AS premises_code,
@@ -586,10 +586,10 @@ module.exports = function register(app, ctx) {
     res.json(rows);
   });
 
-  app.get('/api/inventory/low', requireBackOffice, (req, res) => {
+  app.get('/api/inventory/low', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const s = scopeClause(scope, 'm.premises_id');
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT m.id, m.name, m.sku, m.stock_qty, m.low_stock_at, p.code AS premises_code
        FROM menu_items m JOIN premises p ON p.id = m.premises_id
        WHERE ${s.sql} AND m.track_stock = 1 AND m.active = 1 AND m.stock_qty <= m.low_stock_at
@@ -598,13 +598,13 @@ module.exports = function register(app, ctx) {
     res.json(rows);
   });
 
-  app.get('/api/inventory/movements', requireBackOffice, (req, res) => {
+  app.get('/api/inventory/movements', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const s = scopeClause(scope, 'sm.premises_id');
     const itemId = Number(req.query.item_id);
     const extra = itemId ? ' AND sm.menu_item_id = ?' : '';
     const params = itemId ? [...s.params, itemId] : s.params;
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT sm.*, m.name AS item_name FROM stock_movements sm
        JOIN menu_items m ON m.id = sm.menu_item_id
        WHERE ${s.sql}${extra} ORDER BY sm.id DESC LIMIT 200`
@@ -612,8 +612,8 @@ module.exports = function register(app, ctx) {
     res.json(rows);
   });
 
-  app.post('/api/inventory/:id/adjust', requireBackOffice, (req, res) => {
-    const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
+  app.post('/api/inventory/:id/adjust', requireBackOffice, async (req, res) => {
+    const item = await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
     if (!item) return fail(res, 404, 'Item not found');
     if (scopeOf(req.user) !== null && Number(item.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That item belongs to another premises');
@@ -623,21 +623,21 @@ module.exports = function register(app, ctx) {
     if (!Number.isFinite(delta) || delta === 0) return fail(res, 400, 'delta must be a non-zero number');
 
     const balance = money(Math.max(0, Number(item.stock_qty) + delta));
-    db.prepare('UPDATE menu_items SET stock_qty = ?, track_stock = 1 WHERE id = ?').run(balance, item.id);
-    db.prepare(
+    await db.prepare('UPDATE menu_items SET stock_qty = ?, track_stock = 1 WHERE id = ?').run(balance, item.id);
+    await db.prepare(
       `INSERT INTO stock_movements (premises_id, menu_item_id, delta, balance, reason, reference, user_id, at)
        VALUES (?,?,?,?,?,?,?,?)`
     ).run(item.premises_id, item.id, delta, balance,
       String(b.reason || 'adjustment').slice(0, 40), String(b.reference || '').slice(0, 60) || null,
       req.user.id, nowISO());
 
-    audit(req.user, 'STOCK_ADJUST', `${item.name} ${delta > 0 ? '+' : ''}${delta} → ${balance}`,
+    await audit(req.user, 'STOCK_ADJUST', `${item.name} ${delta > 0 ? '+' : ''}${delta} → ${balance}`,
       undefined, item.premises_id);
-    res.json({ item: db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
+    res.json({ item: await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
   });
 
-  app.post('/api/inventory/:id/restock', requireBackOffice, (req, res) => {
-    const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
+  app.post('/api/inventory/:id/restock', requireBackOffice, async (req, res) => {
+    const item = await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
     if (!item) return fail(res, 404, 'Item not found');
     if (scopeOf(req.user) !== null && Number(item.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That item belongs to another premises');
@@ -648,32 +648,32 @@ module.exports = function register(app, ctx) {
     const unitCost = b.cost !== undefined ? Number(b.cost) : Number(item.cost) || 0;
 
     const balance = money(Number(item.stock_qty) + qty);
-    db.prepare('UPDATE menu_items SET stock_qty = ?, track_stock = 1, cost = ? WHERE id = ?')
+    await db.prepare('UPDATE menu_items SET stock_qty = ?, track_stock = 1, cost = ? WHERE id = ?')
       .run(balance, money(unitCost), item.id);
-    db.prepare(
+    await db.prepare(
       `INSERT INTO stock_movements (premises_id, menu_item_id, delta, balance, reason, reference, user_id, at)
        VALUES (?,?,?,?,?,?,?,?)`
     ).run(item.premises_id, item.id, qty, balance, 'restock',
       String(b.reference || '').slice(0, 60) || null, req.user.id, nowISO());
 
-    audit(req.user, 'STOCK_RESTOCK', `${item.name} +${qty} → ${balance}`, money(qty * unitCost), item.premises_id);
-    res.json({ item: db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
+    await audit(req.user, 'STOCK_RESTOCK', `${item.name} +${qty} → ${balance}`, money(qty * unitCost), item.premises_id);
+    res.json({ item: await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
   });
 
   /* ------------------------------------------------------------------ */
   /* Promotions                                                          */
   /* ------------------------------------------------------------------ */
 
-  app.get('/api/promotions', requireBackOffice, (req, res) => {
+  app.get('/api/promotions', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const s = scopeClause(scope, 'pr.premises_id');
-    res.json(db.prepare(
+    res.json(await db.prepare(
       `SELECT pr.*, p.code AS premises_code FROM promotions pr
        JOIN premises p ON p.id = pr.premises_id WHERE ${s.sql} ORDER BY pr.id DESC`
     ).all(...s.params));
   });
 
-  app.post('/api/promotions', requireBackOffice, (req, res) => {
+  app.post('/api/promotions', requireBackOffice, async (req, res) => {
     const b = req.body || {};
     const pid = resolveScope(req.user, b.premises_id) || req.user.premises_id;
     if (!pid) return fail(res, 400, 'premises_id required');
@@ -684,10 +684,10 @@ module.exports = function register(app, ctx) {
     if (!(value > 0)) return fail(res, 400, 'Discount value must be greater than zero');
     if (kind === 'percent' && value > 100) return fail(res, 400, 'A percentage cannot exceed 100');
 
-    const dupe = db.prepare('SELECT id FROM promotions WHERE premises_id = ? AND UPPER(code) = ?').get(pid, code);
+    const dupe = await db.prepare('SELECT id FROM promotions WHERE premises_id = ? AND UPPER(code) = ?').get(pid, code);
     if (dupe) return fail(res, 409, 'That code already exists at this premises');
 
-    const info = db.prepare(
+    const info = await db.prepare(
       `INSERT INTO promotions (premises_id, code, label, kind, value, min_spend, starts_at, ends_at,
         max_uses, uses, active, created_at)
        VALUES (?,?,?,?,?,?,?,?,?,0,1,?)`
@@ -697,18 +697,18 @@ module.exports = function register(app, ctx) {
       String(b.ends_at || '').slice(0, 10) || null,
       Math.max(0, parseInt(b.max_uses, 10) || 0), nowISO());
 
-    audit(req.user, 'PROMO_CREATE', `${code} ${kind} ${value}`, undefined, pid);
-    res.json({ promotion: db.prepare('SELECT * FROM promotions WHERE id = ?').get(info.lastInsertRowid) });
+    await audit(req.user, 'PROMO_CREATE', `${code} ${kind} ${value}`, undefined, pid);
+    res.json({ promotion: await db.prepare('SELECT * FROM promotions WHERE id = ?').get(info.lastInsertRowid) });
   });
 
-  app.patch('/api/promotions/:id', requireBackOffice, (req, res) => {
-    const pr = db.prepare('SELECT * FROM promotions WHERE id = ?').get(Number(req.params.id));
+  app.patch('/api/promotions/:id', requireBackOffice, async (req, res) => {
+    const pr = await db.prepare('SELECT * FROM promotions WHERE id = ?').get(Number(req.params.id));
     if (!pr) return fail(res, 404, 'Promotion not found');
     if (scopeOf(req.user) !== null && Number(pr.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That promotion belongs to another premises');
     }
     const b = req.body || {};
-    db.prepare(
+    await db.prepare(
       `UPDATE promotions SET label = ?, kind = ?, value = ?, min_spend = ?, starts_at = ?,
         ends_at = ?, max_uses = ?, active = ? WHERE id = ?`
     ).run(
@@ -722,23 +722,23 @@ module.exports = function register(app, ctx) {
       b.active !== undefined ? (b.active ? 1 : 0) : pr.active,
       pr.id
     );
-    res.json({ promotion: db.prepare('SELECT * FROM promotions WHERE id = ?').get(pr.id) });
+    res.json({ promotion: await db.prepare('SELECT * FROM promotions WHERE id = ?').get(pr.id) });
   });
 
-  app.delete('/api/promotions/:id', requireBackOffice, (req, res) => {
-    const pr = db.prepare('SELECT * FROM promotions WHERE id = ?').get(Number(req.params.id));
+  app.delete('/api/promotions/:id', requireBackOffice, async (req, res) => {
+    const pr = await db.prepare('SELECT * FROM promotions WHERE id = ?').get(Number(req.params.id));
     if (!pr) return fail(res, 404, 'Promotion not found');
     if (scopeOf(req.user) !== null && Number(pr.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That promotion belongs to another premises');
     }
-    db.prepare('DELETE FROM promotions WHERE id = ?').run(pr.id);
-    audit(req.user, 'PROMO_DELETE', pr.code, undefined, pr.premises_id);
+    await db.prepare('DELETE FROM promotions WHERE id = ?').run(pr.id);
+    await audit(req.user, 'PROMO_DELETE', pr.code, undefined, pr.premises_id);
     res.json({ ok: true });
   });
 
-  app.post('/api/promotions/validate', requireRole('operator'), (req, res) => {
+  app.post('/api/promotions/validate', requireRole('operator'), async (req, res) => {
     const b = req.body || {};
-    const promo = activePromo(req.user.premises_id, b.code || '');
+    const promo = await activePromo(req.user.premises_id, b.code || '');
     if (!promo) return fail(res, 404, 'That code is not valid here');
     const subtotal = money(Number(b.subtotal) || 0);
     if (promo.min_spend > 0 && subtotal < promo.min_spend) {
@@ -753,14 +753,14 @@ module.exports = function register(app, ctx) {
   /* Cash control: movements, X-report, Z-report                         */
   /* ------------------------------------------------------------------ */
 
-  function openShift(user) {
-    return db.prepare(
+  async function openShift(user) {
+    return await db.prepare(
       `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
     ).get(user.id);
   }
 
-  function shiftTotals(shift) {
-    const orders = db.prepare(
+  async function shiftTotals(shift) {
+    const orders = await db.prepare(
       `SELECT * FROM orders WHERE shift_id = ? AND status != 'void'`
     ).all(shift.id);
     const gross = money(orders.reduce((s, o) => s + Number(o.total), 0));
@@ -770,18 +770,18 @@ module.exports = function register(app, ctx) {
     const discounts = money(orders.reduce((s, o) => s + Number(o.discount || 0), 0));
     const cost = money(orders.reduce((s, o) => s + Number(o.cost_total || 0), 0));
 
-    const byMethod = db.prepare(
+    const byMethod = await db.prepare(
       `SELECT op.method, SUM(op.amount) AS amount, COUNT(*) AS n
        FROM order_payments op JOIN orders o ON o.id = op.order_id
        WHERE o.shift_id = ? AND o.status != 'void' GROUP BY op.method`
     ).all(shift.id);
 
-    const cashSales = money(Number((db.prepare(
+    const cashSales = money(Number((await db.prepare(
       `SELECT SUM(op.amount) AS a FROM order_payments op JOIN orders o ON o.id = op.order_id
        WHERE o.shift_id = ? AND o.status != 'void' AND op.method = 'cash' AND COALESCE(op.currency,'USD') = 'USD'`
     ).get(shift.id) || {}).a) || 0);
 
-    const moves = db.prepare('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id').all(shift.id);
+    const moves = await db.prepare('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id').all(shift.id);
     const cashIn = money(moves.filter((m) => m.kind === 'in').reduce((s, m) => s + Number(m.amount), 0));
     const cashOut = money(moves.filter((m) => m.kind === 'out' || m.kind === 'pickup')
       .reduce((s, m) => s + Number(m.amount), 0));
@@ -798,48 +798,48 @@ module.exports = function register(app, ctx) {
     };
   }
 
-  app.get('/api/cash/current', requireRole('operator', 'manager', 'admin'), (req, res) => {
-    const shift = openShift(req.user);
+  app.get('/api/cash/current', requireRole('operator', 'manager', 'admin'), async (req, res) => {
+    const shift = await openShift(req.user);
     if (!shift) return res.json({ shift: null });
-    res.json({ shift, totals: shiftTotals(shift) });
+    res.json({ shift, totals: await shiftTotals(shift) });
   });
 
-  app.post('/api/cash/movement', requireRole('operator', 'manager', 'admin'), (req, res) => {
-    const shift = openShift(req.user);
+  app.post('/api/cash/movement', requireRole('operator', 'manager', 'admin'), async (req, res) => {
+    const shift = await openShift(req.user);
     if (!shift) return fail(res, 409, 'No open shift');
     const b = req.body || {};
     const kind = ['in', 'out', 'pickup'].includes(b.kind) ? b.kind : 'out';
     const amount = money(Number(b.amount));
     if (!(amount > 0)) return fail(res, 400, 'Amount must be greater than zero');
 
-    db.prepare(
+    await db.prepare(
       `INSERT INTO cash_movements (shift_id, premises_id, kind, amount, reason, user_id, at)
        VALUES (?,?,?,?,?,?,?)`
     ).run(shift.id, shift.premises_id, kind, amount,
       String(b.reason || '').slice(0, 120) || null, req.user.id, nowISO());
 
-    audit(req.user, 'CASH_' + kind.toUpperCase(), `${amount.toFixed(2)} ${b.reason || ''}`.trim(), amount);
-    res.json({ totals: shiftTotals(shift) });
+    await audit(req.user, 'CASH_' + kind.toUpperCase(), `${amount.toFixed(2)} ${b.reason || ''}`.trim(), amount);
+    res.json({ totals: await shiftTotals(shift) });
   });
 
-  app.get('/api/cash/x-report', requireRole('operator', 'manager', 'admin'), (req, res) => {
-    const shift = openShift(req.user);
+  app.get('/api/cash/x-report', requireRole('operator', 'manager', 'admin'), async (req, res) => {
+    const shift = await openShift(req.user);
     if (!shift) return fail(res, 409, 'No open shift');
-    res.json({ shift, totals: shiftTotals(shift), kind: 'X' });
+    res.json({ shift, totals: await shiftTotals(shift), kind: 'X' });
   });
 
-  app.get('/api/cash/z-report', requireBackOffice, (req, res) => {
+  app.get('/api/cash/z-report', requireBackOffice, async (req, res) => {
     const id = Number(req.query.shift_id);
     const shift = id
-      ? db.prepare('SELECT * FROM shifts WHERE id = ?').get(id)
-      : db.prepare(
+      ? await db.prepare('SELECT * FROM shifts WHERE id = ?').get(id)
+      : await db.prepare(
         `SELECT * FROM shifts WHERE premises_id = ? AND status = 'closed' ORDER BY id DESC LIMIT 1`
       ).get(Number(req.user.premises_id));
     if (!shift) return fail(res, 404, 'No shift found');
     if (scopeOf(req.user) !== null && Number(shift.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That shift belongs to another premises');
     }
-    res.json({ shift, totals: shiftTotals(shift), kind: 'Z' });
+    res.json({ shift, totals: await shiftTotals(shift), kind: 'Z' });
   });
 
   /* ------------------------------------------------------------------ */
@@ -851,8 +851,8 @@ module.exports = function register(app, ctx) {
   /* edits, so the audit trail stays honest.                             */
   /* ------------------------------------------------------------------ */
 
-  function methodTotals(shiftId) {
-    const rows = db.prepare(
+  async function methodTotals(shiftId) {
+    const rows = await db.prepare(
       `SELECT op.method, SUM(op.amount) AS amount
        FROM order_payments op JOIN orders o ON o.id = op.order_id
        WHERE o.shift_id = ? AND o.status != 'void' GROUP BY op.method`
@@ -860,7 +860,7 @@ module.exports = function register(app, ctx) {
     const get = (m) => money(rows.filter((r) => r.method === m)
       .reduce((s, r) => s + Number(r.amount), 0));
     const cash = get('cash');
-    const cardRows = db.prepare(
+    const cardRows = await db.prepare(
       `SELECT COALESCE(op.currency,'USD') AS c, SUM(op.amount) AS a, SUM(op.orig_amount) AS oa FROM order_payments op JOIN orders o ON o.id = op.order_id
        WHERE o.shift_id = ? AND o.status != 'void' AND op.method = 'card' GROUP BY COALESCE(op.currency,'USD')`
     ).all(shiftId);
@@ -870,7 +870,7 @@ module.exports = function register(app, ctx) {
     const mobile = money(get('mobile') + wallets.INNBUCKS + wallets.ECOCASH + wallets.ONEMONEY);
     const other = money(rows.filter((r) => !['cash', 'card', 'mobile', 'ecocash', 'onemoney', 'innbucks']
       .includes(r.method)).reduce((s, r) => s + Number(r.amount), 0));
-    const fx = db.prepare(
+    const fx = await db.prepare(
       `SELECT op.currency AS c, SUM(op.orig_amount) AS a FROM order_payments op JOIN orders o ON o.id = op.order_id
        WHERE o.shift_id = ? AND o.status != 'void' AND op.method = 'cash' AND op.currency IN ('ZIG','ZAR') GROUP BY op.currency`
     ).all(shiftId);
@@ -900,26 +900,26 @@ module.exports = function register(app, ctx) {
     res.json({ denominations: DENOMS });
   });
 
-  app.post('/api/cash/cashup', requireRole('operator', 'manager', 'admin'), (req, res) => {
+  app.post('/api/cash/cashup', requireRole('operator', 'manager', 'admin'), async (req, res) => {
     const b = req.body || {};
     const shiftId = b.shift_id ? Number(b.shift_id) : null;
     let shift;
     if (shiftId) {
-      shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(shiftId);
+      shift = await db.prepare('SELECT * FROM shifts WHERE id = ?').get(shiftId);
       if (!shift) return fail(res, 404, 'Shift not found');
       if (scopeOf(req.user) !== null && Number(shift.premises_id) !== Number(req.user.premises_id)) {
         return fail(res, 403, 'That shift belongs to another premises');
       }
     } else {
-      shift = openShift(req.user);
+      shift = await openShift(req.user);
       if (!shift) return fail(res, 409, 'No open shift to cash up');
     }
 
-    const already = db.prepare('SELECT id FROM cash_ups WHERE shift_id = ?').get(shift.id);
+    const already = await db.prepare('SELECT id FROM cash_ups WHERE shift_id = ?').get(shift.id);
     if (already) return fail(res, 409, 'This shift has already been cashed up');
 
-    const t = shiftTotals(shift);
-    const mix = methodTotals(shift.id);
+    const t = await shiftTotals(shift);
+    const mix = await methodTotals(shift.id);
 
     /* Counted cash: either a single figure or a note-by-note count. */
     const denomTotal = denominationTotal(b.denominations);
@@ -929,7 +929,7 @@ module.exports = function register(app, ctx) {
     const variance = money(counted - t.expected);
     const status = Math.abs(variance) < 0.005 ? 'balanced' : (variance > 0 ? 'over' : 'short');
 
-    const info = db.prepare(
+    const info = await db.prepare(
       `INSERT INTO cash_ups (shift_id, premises_id, user_id, biz_date, opened_at, closed_at,
         opening_float, gross, refunds, net, tax, service, discounts,
         cash_sales, card_sales, mobile_sales, other_sales, cash_in, cash_out,
@@ -949,7 +949,7 @@ module.exports = function register(app, ctx) {
 
     /* A cash-up closes the shift it belongs to. */
     if (shift.status === 'open') {
-      db.prepare(
+      await db.prepare(
         `UPDATE shifts SET status = 'closed', closed_at = ?, counted_cash = ?,
           expected_cash = ?, variance = ? WHERE id = ?`
       ).run(nowISO(), counted, t.expected, variance, shift.id);
@@ -958,26 +958,26 @@ module.exports = function register(app, ctx) {
     if (cm !== undefined && cm !== null && cm !== '') {
       const mCounted = money(Math.max(0, Number(cm) || 0));
       const mVar = money(mCounted - mix.mobile);
-      db.prepare('UPDATE shifts SET mobile_expected = ?, mobile_counted = ?, mobile_variance = ? WHERE id = ?')
+      await db.prepare('UPDATE shifts SET mobile_expected = ?, mobile_counted = ?, mobile_variance = ? WHERE id = ?')
         .run(mix.mobile, mCounted, mVar, shift.id);
       if (Math.abs(mVar) > 0.009) {
-        audit(req.user, 'MOBILE_VARIANCE', `mobile expected ${mix.mobile.toFixed(2)} counted ${mCounted.toFixed(2)}`, mVar, shift.premises_id);
+        await audit(req.user, 'MOBILE_VARIANCE', `mobile expected ${mix.mobile.toFixed(2)} counted ${mCounted.toFixed(2)}`, mVar, shift.premises_id);
       }
     }
 
-    audit(req.user, 'CASH_UP',
+    await audit(req.user, 'CASH_UP',
       `${status} · expected ${t.expected.toFixed(2)} counted ${counted.toFixed(2)} variance ${variance.toFixed(2)}`,
       variance, shift.premises_id);
 
     res.json({
-      cashup: db.prepare('SELECT * FROM cash_ups WHERE id = ?').get(info.lastInsertRowid),
+      cashup: await db.prepare('SELECT * FROM cash_ups WHERE id = ?').get(info.lastInsertRowid),
       totals: t,
       mix,
       status
     });
   });
 
-  app.get('/api/cash/cashups', requireBackOffice, (req, res) => {
+  app.get('/api/cash/cashups', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const params = [];
@@ -987,7 +987,7 @@ module.exports = function register(app, ctx) {
     if (req.query.to) { where += ' AND c.biz_date <= ?'; params.push(String(req.query.to)); }
     if (req.query.status) { where += ' AND c.status = ?'; params.push(String(req.query.status)); }
 
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT c.*, p.name AS premises_name, p.code AS premises_code, u.full_name AS cashier
        FROM cash_ups c
        LEFT JOIN premises p ON p.id = c.premises_id
@@ -995,7 +995,7 @@ module.exports = function register(app, ctx) {
        WHERE ${where} ORDER BY c.id DESC LIMIT ${limit}`
     ).all(...params);
 
-    const totals = db.prepare(
+    const totals = await db.prepare(
       `SELECT COUNT(*) AS n,
               COALESCE(SUM(c.expected),0) AS expected,
               COALESCE(SUM(c.counted),0)  AS counted,
@@ -1010,8 +1010,8 @@ module.exports = function register(app, ctx) {
     res.json({ cashups: rows, totals, scope });
   });
 
-  app.get('/api/cash/cashups/:id', requireBackOffice, (req, res) => {
-    const row = db.prepare(
+  app.get('/api/cash/cashups/:id', requireBackOffice, async (req, res) => {
+    const row = await db.prepare(
       `SELECT c.*, p.name AS premises_name, p.code AS premises_code, u.full_name AS cashier
        FROM cash_ups c
        LEFT JOIN premises p ON p.id = c.premises_id
@@ -1022,19 +1022,19 @@ module.exports = function register(app, ctx) {
     if (scopeOf(req.user) !== null && Number(row.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That cash-up belongs to another premises');
     }
-    const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(row.shift_id);
+    const shift = await db.prepare('SELECT * FROM shifts WHERE id = ?').get(row.shift_id);
     const movements = shift
-      ? db.prepare('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id').all(shift.id) : [];
-    res.json({ cashup: row, shift, movements, totals: shift ? shiftTotals(shift) : null });
+      ? await db.prepare('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id').all(shift.id) : [];
+    res.json({ cashup: row, shift, movements, totals: shift ? await shiftTotals(shift) : null });
   });
 
   /* Open shifts that still need a cash-up — the manager's work queue. */
-  app.get('/api/cash/pending', requireBackOffice, (req, res) => {
+  app.get('/api/cash/pending', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const params = [];
     let where = "s.status = 'open'";
     if (scope !== null) { where += ' AND s.premises_id = ?'; params.push(scope); }
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT s.*, p.name AS premises_name, p.code AS premises_code, u.full_name AS cashier,
               (SELECT COUNT(*) FROM orders o WHERE o.shift_id = s.id AND o.status != 'void') AS order_count,
               (SELECT COALESCE(SUM(o.total),0) FROM orders o WHERE o.shift_id = s.id AND o.status != 'void') AS gross
@@ -1047,13 +1047,13 @@ module.exports = function register(app, ctx) {
   });
 
   /* Daily cash-up roll-up across premises — the "banking" view. */
-  app.get('/api/cash/daily', requireBackOffice, (req, res) => {
+  app.get('/api/cash/daily', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const date = String(req.query.date || bizDate());
     const params = [date];
     let where = 'c.biz_date = ?';
     if (scope !== null) { where += ' AND c.premises_id = ?'; params.push(scope); }
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT p.id AS premises_id, p.name AS premises_name, p.code AS premises_code,
               COUNT(c.id) AS cashups,
               COALESCE(SUM(c.net),0) AS net,
@@ -1079,34 +1079,34 @@ module.exports = function register(app, ctx) {
   /* Time clock                                                          */
   /* ------------------------------------------------------------------ */
 
-  app.post('/api/clock/in', requireAuth, (req, res) => {
+  app.post('/api/clock/in', requireAuth, async (req, res) => {
     if (!req.user.premises_id) return fail(res, 400, 'Admins do not clock in');
-    const open = db.prepare(
+    const open = await db.prepare(
       'SELECT * FROM time_clock WHERE user_id = ? AND clock_out IS NULL ORDER BY id DESC LIMIT 1'
     ).get(req.user.id);
     if (open) return fail(res, 409, 'You are already clocked in');
-    const info = db.prepare(
+    const info = await db.prepare(
       'INSERT INTO time_clock (premises_id, user_id, clock_in, biz_date) VALUES (?,?,?,?)'
     ).run(req.user.premises_id, req.user.id, nowISO(), bizDate());
-    audit(req.user, 'CLOCK_IN', req.user.username);
-    res.json({ entry: db.prepare('SELECT * FROM time_clock WHERE id = ?').get(info.lastInsertRowid) });
+    await audit(req.user, 'CLOCK_IN', req.user.username);
+    res.json({ entry: await db.prepare('SELECT * FROM time_clock WHERE id = ?').get(info.lastInsertRowid) });
   });
 
-  app.post('/api/clock/out', requireAuth, (req, res) => {
-    const open = db.prepare(
+  app.post('/api/clock/out', requireAuth, async (req, res) => {
+    const open = await db.prepare(
       'SELECT * FROM time_clock WHERE user_id = ? AND clock_out IS NULL ORDER BY id DESC LIMIT 1'
     ).get(req.user.id);
     if (!open) return fail(res, 409, 'You are not clocked in');
     const now = new Date();
     const minutes = Math.max(0, Math.round((now - new Date(open.clock_in)) / 60000));
-    db.prepare('UPDATE time_clock SET clock_out = ?, minutes = ? WHERE id = ?')
+    await db.prepare('UPDATE time_clock SET clock_out = ?, minutes = ? WHERE id = ?')
       .run(now.toISOString(), minutes, open.id);
-    audit(req.user, 'CLOCK_OUT', `${req.user.username} ${minutes} min`);
-    res.json({ entry: db.prepare('SELECT * FROM time_clock WHERE id = ?').get(open.id) });
+    await audit(req.user, 'CLOCK_OUT', `${req.user.username} ${minutes} min`);
+    res.json({ entry: await db.prepare('SELECT * FROM time_clock WHERE id = ?').get(open.id) });
   });
 
-  app.get('/api/clock/today', requireRole('operator', 'kitchen', 'manager', 'admin'), (req, res) => {
-    const rows = db.prepare(
+  app.get('/api/clock/today', requireRole('operator', 'kitchen', 'manager', 'admin'), async (req, res) => {
+    const rows = await db.prepare(
       `SELECT tc.*, u.full_name, u.role FROM time_clock tc JOIN users u ON u.id = tc.user_id
        WHERE tc.premises_id = ? AND tc.biz_date = ? ORDER BY tc.id DESC`
     ).all(req.user.premises_id, bizDate());
@@ -1114,10 +1114,10 @@ module.exports = function register(app, ctx) {
     res.json({ rows, open: mine });
   });
 
-  app.get('/api/clock/history', requireBackOffice, (req, res) => {
+  app.get('/api/clock/history', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const s = scopeClause(scope, 'tc.premises_id');
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT tc.*, u.full_name, u.role FROM time_clock tc JOIN users u ON u.id = tc.user_id
        WHERE ${s.sql} ORDER BY tc.id DESC LIMIT 300`
     ).all(...s.params);
@@ -1128,11 +1128,11 @@ module.exports = function register(app, ctx) {
   /* Advanced tiles + reports                                            */
   /* ------------------------------------------------------------------ */
 
-  function daySeries(scope, days) {
+  async function daySeries(scope, days) {
     const today = bizDate();
     const from = isoAddDays(today, -(days - 1));
     const s = scopeClause(scope, 'premises_id');
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT biz_date, SUM(total - COALESCE(refunded,0)) AS gross, COUNT(*) AS orders
        FROM orders WHERE ${s.sql} AND biz_date >= ? AND status != 'void'
        GROUP BY biz_date`
@@ -1152,43 +1152,43 @@ module.exports = function register(app, ctx) {
     return money(((now - before) / before) * 100);
   }
 
-  app.get('/api/insights/tiles', requireBackOffice, (req, res) => {
+  app.get('/api/insights/tiles', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const s = scopeClause(scope, 'premises_id');
     const today = bizDate();
     const yesterday = isoAddDays(today, -1);
 
-    const dayStat = (d) => db.prepare(
+    const dayStat = async (d) => await db.prepare(
       `SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS gross,
               COALESCE(SUM(refunded),0) AS refunds, COALESCE(SUM(discount),0) AS disc,
               COALESCE(SUM(tax_amount),0) AS tax, COALESCE(SUM(cost_total),0) AS cost
        FROM orders WHERE ${s.sql} AND biz_date = ? AND status != 'void'`
     ).get(...s.params, d);
 
-    const t = dayStat(today);
-    const y = dayStat(yesterday);
-    const series = daySeries(scope, 14);
+    const t = await dayStat(today);
+    const y = await dayStat(yesterday);
+    const series = await daySeries(scope, 14);
     const spark7 = series.slice(-7).map((r) => r.gross);
 
-    const lowStock = db.prepare(
+    const lowStock = (await db.prepare(
       `SELECT COUNT(*) AS c FROM menu_items m WHERE ${scopeClause(scope, 'm.premises_id').sql}
        AND m.track_stock = 1 AND m.active = 1 AND m.stock_qty <= m.low_stock_at`
-    ).get(...scopeClause(scope, 'm.premises_id').params).c;
+    ).get(...scopeClause(scope, 'm.premises_id').params)).c;
 
-    const customers = db.prepare(
+    const customers = (await db.prepare(
       `SELECT COUNT(*) AS c FROM customers WHERE ${s.sql}`
-    ).get(...s.params).c;
+    ).get(...s.params)).c;
 
-    const onDuty = db.prepare(
+    const onDuty = (await db.prepare(
       `SELECT COUNT(*) AS c FROM time_clock tc WHERE ${scopeClause(scope, 'tc.premises_id').sql}
        AND tc.clock_out IS NULL`
-    ).get(...scopeClause(scope, 'tc.premises_id').params).c;
+    ).get(...scopeClause(scope, 'tc.premises_id').params)).c;
 
-    const openShifts = db.prepare(
+    const openShifts = (await db.prepare(
       `SELECT COUNT(*) AS c FROM shifts WHERE ${s.sql} AND status = 'open'`
-    ).get(...s.params).c;
+    ).get(...s.params)).c;
 
-    const topCat = db.prepare(
+    const topCat = await db.prepare(
       `SELECT m.category AS cat, SUM(oi.line_total) AS amount
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
@@ -1197,14 +1197,14 @@ module.exports = function register(app, ctx) {
        GROUP BY m.category ORDER BY amount DESC LIMIT 1`
     ).get(...scopeClause(scope, 'o.premises_id').params, today);
 
-    const payMix = db.prepare(
+    const payMix = await db.prepare(
       `SELECT op.method, SUM(op.amount) AS amount FROM order_payments op
        JOIN orders o ON o.id = op.order_id
        WHERE ${scopeClause(scope, 'o.premises_id').sql} AND o.biz_date = ? AND o.status != 'void'
        GROUP BY op.method ORDER BY amount DESC`
     ).all(...scopeClause(scope, 'o.premises_id').params, today);
 
-    const typeMix = db.prepare(
+    const typeMix = await db.prepare(
       `SELECT order_type, COUNT(*) AS n, SUM(total) AS amount FROM orders
        WHERE ${s.sql} AND biz_date = ? AND status != 'void' GROUP BY order_type`
     ).all(...s.params, today);
@@ -1283,18 +1283,18 @@ module.exports = function register(app, ctx) {
       order_type_mix: typeMix,
       low_stock: lowStock,
       staff_on_duty: onDuty,
-      currency_symbol: (premisesById(scope) || {}).currency_symbol || '$'
+      currency_symbol: (await premisesById(scope) || {}).currency_symbol || '$'
     });
   });
 
-  app.get('/api/insights/reports', requireBackOffice, (req, res) => {
+  app.get('/api/insights/reports', requireBackOffice, async (req, res) => {
     const scope = resolveScope(req.user, req.query.premises_id);
     const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 30));
     const from = isoAddDays(bizDate(), -(days - 1));
     const s = scopeClause(scope, 'o.premises_id');
     const p = s.params;
 
-    const byCategory = db.prepare(
+    const byCategory = await db.prepare(
       `SELECT m.category AS label, SUM(oi.line_total) AS amount, SUM(oi.qty) AS qty
        FROM order_items oi JOIN orders o ON o.id = oi.order_id
        JOIN menu_items m ON m.id = oi.menu_item_id
@@ -1302,39 +1302,39 @@ module.exports = function register(app, ctx) {
        GROUP BY m.category ORDER BY amount DESC`
     ).all(...p, from);
 
-    const byStaff = db.prepare(
+    const byStaff = await db.prepare(
       `SELECT u.full_name AS label, COUNT(*) AS orders, SUM(o.total) AS amount
        FROM orders o JOIN users u ON u.id = o.operator_id
        WHERE ${s.sql} AND o.biz_date >= ? AND o.status != 'void'
        GROUP BY u.id ORDER BY amount DESC`
     ).all(...p, from);
 
-    const byProduct = db.prepare(
+    const byProduct = (await db.prepare(
       `SELECT oi.name AS label, SUM(oi.qty) AS qty, SUM(oi.line_total) AS amount,
               SUM(COALESCE(m.cost,0) * oi.qty) AS cost
        FROM order_items oi JOIN orders o ON o.id = oi.order_id
        LEFT JOIN menu_items m ON m.id = oi.menu_item_id
        WHERE ${s.sql} AND o.biz_date >= ? AND o.status != 'void'
        GROUP BY oi.name ORDER BY amount DESC LIMIT 40`
-    ).all(...p, from).map((r) => ({
+    ).all(...p, from)).map((r) => ({
       ...r,
       margin: money(r.amount - r.cost),
       margin_pct: r.amount ? money(((r.amount - r.cost) / r.amount) * 100) : 0
     }));
 
-    const byHour = db.prepare(
-      `SELECT biz_hour AS hour, COUNT(*) AS orders, SUM(total) AS amount
-       FROM orders WHERE ${s.sql} AND biz_date >= ? AND status != 'void'
-       GROUP BY biz_hour ORDER BY biz_hour`
+    const byHour = await db.prepare(
+      `SELECT o.biz_hour AS hour, COUNT(*) AS orders, SUM(o.total) AS amount
+       FROM orders o WHERE ${s.sql} AND o.biz_date >= ? AND o.status != 'void'
+       GROUP BY o.biz_hour ORDER BY o.biz_hour`
     ).all(...p, from);
 
-    const byType = db.prepare(
-      `SELECT order_type AS label, COUNT(*) AS orders, SUM(total) AS amount
-       FROM orders WHERE ${s.sql} AND biz_date >= ? AND status != 'void'
-       GROUP BY order_type ORDER BY amount DESC`
+    const byType = await db.prepare(
+      `SELECT o.order_type AS label, COUNT(*) AS orders, SUM(o.total) AS amount
+       FROM orders o WHERE ${s.sql} AND o.biz_date >= ? AND o.status != 'void'
+       GROUP BY o.order_type ORDER BY amount DESC`
     ).all(...p, from);
 
-    const byPremises = scope === null ? db.prepare(
+    const byPremises = scope === null ? await db.prepare(
       `SELECT p.code AS label, p.name, COUNT(o.id) AS orders, COALESCE(SUM(o.total),0) AS amount
        FROM premises p LEFT JOIN orders o ON o.premises_id = p.id AND o.biz_date >= ? AND o.status != 'void'
        GROUP BY p.id ORDER BY amount DESC`
@@ -1355,52 +1355,52 @@ module.exports = function register(app, ctx) {
   /* Integrations: API keys + webhooks                                   */
   /* ------------------------------------------------------------------ */
 
-  app.get('/api/admin/api-keys', requireAdmin, (req, res) => {
-    res.json(db.prepare(
+  app.get('/api/admin/api-keys', requireAdmin, async (req, res) => {
+    res.json(await db.prepare(
       'SELECT id, premises_id, label, prefix, active, created_at, last_used FROM api_keys ORDER BY id DESC'
     ).all());
   });
 
-  app.post('/api/admin/api-keys', requireAdmin, (req, res) => {
+  app.post('/api/admin/api-keys', requireAdmin, async (req, res) => {
     const b = req.body || {};
     const label = String(b.label || '').trim();
     if (!label) return fail(res, 400, 'A label is required');
     const raw = 'til_' + crypto.randomBytes(24).toString('hex');
     const prefix = raw.slice(0, 12);
     const hash = crypto.createHash('sha256').update(raw).digest('hex');
-    const info = db.prepare(
+    const info = await db.prepare(
       'INSERT INTO api_keys (premises_id, label, prefix, key_hash, active, created_at) VALUES (?,?,?,?,1,?)'
     ).run(b.premises_id ? Number(b.premises_id) : null, label, prefix, hash, nowISO());
-    audit(req.user, 'APIKEY_CREATE', label);
+    await audit(req.user, 'APIKEY_CREATE', label);
     // The raw key is shown exactly once.
     res.json({ id: info.lastInsertRowid, key: raw, label, prefix });
   });
 
-  app.delete('/api/admin/api-keys/:id', requireAdmin, (req, res) => {
-    db.prepare('DELETE FROM api_keys WHERE id = ?').run(Number(req.params.id));
-    audit(req.user, 'APIKEY_DELETE', String(req.params.id));
+  app.delete('/api/admin/api-keys/:id', requireAdmin, async (req, res) => {
+    await db.prepare('DELETE FROM api_keys WHERE id = ?').run(Number(req.params.id));
+    await audit(req.user, 'APIKEY_DELETE', String(req.params.id));
     res.json({ ok: true });
   });
 
-  app.get('/api/admin/webhooks', requireAdmin, (req, res) => {
-    res.json(db.prepare('SELECT * FROM webhooks ORDER BY id DESC').all());
+  app.get('/api/admin/webhooks', requireAdmin, async (req, res) => {
+    res.json(await db.prepare('SELECT * FROM webhooks ORDER BY id DESC').all());
   });
 
-  app.post('/api/admin/webhooks', requireAdmin, (req, res) => {
+  app.post('/api/admin/webhooks', requireAdmin, async (req, res) => {
     const b = req.body || {};
     const url = String(b.url || '').trim();
     if (!/^https?:\/\/.+/.test(url)) return fail(res, 400, 'A valid http(s) URL is required');
     const events = Array.isArray(b.events) && b.events.length ? b.events.join(',') : 'sale';
-    const info = db.prepare(
+    const info = await db.prepare(
       'INSERT INTO webhooks (premises_id, url, events, secret, active, created_at) VALUES (?,?,?,?,1,?)'
     ).run(b.premises_id ? Number(b.premises_id) : null, url, events,
       String(b.secret || '') || null, nowISO());
-    audit(req.user, 'WEBHOOK_CREATE', url);
-    res.json({ webhook: db.prepare('SELECT * FROM webhooks WHERE id = ?').get(info.lastInsertRowid) });
+    await audit(req.user, 'WEBHOOK_CREATE', url);
+    res.json({ webhook: await db.prepare('SELECT * FROM webhooks WHERE id = ?').get(info.lastInsertRowid) });
   });
 
-  app.delete('/api/admin/webhooks/:id', requireAdmin, (req, res) => {
-    db.prepare('DELETE FROM webhooks WHERE id = ?').run(Number(req.params.id));
+  app.delete('/api/admin/webhooks/:id', requireAdmin, async (req, res) => {
+    await db.prepare('DELETE FROM webhooks WHERE id = ?').run(Number(req.params.id));
     res.json({ ok: true });
   });
 
@@ -1408,28 +1408,28 @@ module.exports = function register(app, ctx) {
   /* Read-only public API (X-API-Key)                                    */
   /* ------------------------------------------------------------------ */
 
-  function apiKeyScope(req) {
+  async function apiKeyScope(req) {
     const raw = String(req.headers['x-api-key'] || '').trim();
     if (!raw) return null;
     const hash = crypto.createHash('sha256').update(raw).digest('hex');
-    const row = db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND active = 1').get(hash);
+    const row = await db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND active = 1').get(hash);
     if (!row) return null;
-    db.prepare('UPDATE api_keys SET last_used = ? WHERE id = ?').run(nowISO(), row.id);
+    await db.prepare('UPDATE api_keys SET last_used = ? WHERE id = ?').run(nowISO(), row.id);
     return row.premises_id === null ? null : Number(row.premises_id);
   }
 
-  app.get('/api/v1/sales', (req, res) => {
+  app.get('/api/v1/sales', async (req, res) => {
     const raw = String(req.headers['x-api-key'] || '').trim();
     if (!raw) return fail(res, 401, 'X-API-Key header required');
     const hash = crypto.createHash('sha256').update(raw).digest('hex');
-    const key = db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND active = 1').get(hash);
+    const key = await db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND active = 1').get(hash);
     if (!key) return fail(res, 401, 'Invalid API key');
-    db.prepare('UPDATE api_keys SET last_used = ? WHERE id = ?').run(nowISO(), key.id);
+    await db.prepare('UPDATE api_keys SET last_used = ? WHERE id = ?').run(nowISO(), key.id);
 
     const scope = key.premises_id === null ? null : Number(key.premises_id);
     const s = scopeClause(scope, 'premises_id');
     const date = String(req.query.date || bizDate());
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT ref, biz_date, order_type, subtotal, discount, tax_amount, service_charge,
               total, refunded, payment_method, created_at
        FROM orders WHERE ${s.sql} AND biz_date = ? AND status != 'void' ORDER BY id`
@@ -1437,15 +1437,15 @@ module.exports = function register(app, ctx) {
     res.json({ date, scope: scope === null ? 'group' : scope, count: rows.length, sales: rows });
   });
 
-  app.get('/api/v1/stock', (req, res) => {
+  app.get('/api/v1/stock', async (req, res) => {
     const raw = String(req.headers['x-api-key'] || '').trim();
     if (!raw) return fail(res, 401, 'X-API-Key header required');
     const hash = crypto.createHash('sha256').update(raw).digest('hex');
-    const key = db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND active = 1').get(hash);
+    const key = await db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND active = 1').get(hash);
     if (!key) return fail(res, 401, 'Invalid API key');
     const scope = key.premises_id === null ? null : Number(key.premises_id);
     const s = scopeClause(scope, 'premises_id');
-    res.json(db.prepare(
+    res.json(await db.prepare(
       `SELECT id, name, sku, stock_qty, low_stock_at FROM menu_items
        WHERE ${s.sql} AND track_stock = 1 ORDER BY name`
     ).all(...s.params));
@@ -1455,14 +1455,14 @@ module.exports = function register(app, ctx) {
   /* Menu item stock fields on create/edit                               */
   /* ------------------------------------------------------------------ */
 
-  app.patch('/api/manage/menu/:id/stock', requireBackOffice, (req, res) => {
-    const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
+  app.patch('/api/manage/menu/:id/stock', requireBackOffice, async (req, res) => {
+    const item = await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
     if (!item) return fail(res, 404, 'Item not found');
     if (scopeOf(req.user) !== null && Number(item.premises_id) !== Number(req.user.premises_id)) {
       return fail(res, 403, 'That item belongs to another premises');
     }
     const b = req.body || {};
-    db.prepare(
+    await db.prepare(
       `UPDATE menu_items SET sku = ?, cost = ?, stock_qty = ?, low_stock_at = ?, track_stock = ?
        WHERE id = ?`
     ).run(
@@ -1473,6 +1473,6 @@ module.exports = function register(app, ctx) {
       b.track_stock !== undefined ? (b.track_stock ? 1 : 0) : item.track_stock,
       item.id
     );
-    res.json({ item: db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
+    res.json({ item: await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
   });
 };
