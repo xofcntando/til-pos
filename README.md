@@ -15,7 +15,7 @@ registry, time-of-day price rules and a transactional notification outbox. See Â
 
 ## Demo video
 
-[Watch the 78-second walkthrough](docs/demo/til-pos-demo.mp4): sign in, open a shift, ring a sale, print a receipt/A4 invoice with QR code, then the back office and pricing page. Demo login: Demo Store / Demo Operator / PIN 1234.
+[Watch the 93-second walkthrough with voiceover](docs/demo/til-pos-demo.mp4) (also playable on the site at `/demo`): sign in, open a shift, ring a sale, print a receipt/A4 invoice with QR code, close the shift with a cash-up, then the back office and pricing page. Demo login: Demo Store / Demo Operator / PIN 1234.
 
 ## 1. What it does
 
