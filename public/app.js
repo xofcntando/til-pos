@@ -1383,7 +1383,10 @@ async function viewOrders(content) {
 async function viewShifts(content) {
   const data = await api('/api/backoffice/overview?date=' + encodeURIComponent(state.boDate));
   const rows = data.shifts;
-  content.innerHTML = `
+  const tn = data.tenders || [];
+  const tnHtml = `<div class="panel" style="margin-bottom:14px"><div class="panel-head"><h2>Takings by currency &amp; payment type · ${esc(state.boDate)}</h2></div>
+    <div class="panel-body tight">${tn.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Payment type</th><th>Currency</th><th class="num">Payments</th><th class="num">Amount (in currency)</th><th class="num">USD value</th></tr></thead><tbody>${tn.map((r) => `<tr><td>${esc(r.method)}</td><td>${esc(r.currency)}</td><td class="num">${r.n}</td><td class="num">${Number(r.orig).toFixed(2)} ${esc(r.currency)}</td><td class="num">${money(r.usd)}</td></tr>`).join('')}<tr><td colspan="4"><b>Total USD</b></td><td class="num"><b>${money(tn.reduce((a, r) => a + Number(r.usd), 0))}</b></td></tr></tbody></table></div>` : '<div class="empty-state">No payments for this date.</div>'}</div></div>`;
+  content.innerHTML = tnHtml + `
     <div class="panel">
       <div class="panel-head">
         <h2>Shifts · ${esc(state.boDate)}</h2>

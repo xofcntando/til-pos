@@ -413,6 +413,8 @@ app.post('/api/shift/open', requireRole('operator'), (req, res) => {
   try { db.exec('ALTER TABLE shifts ADD COLUMN ' + c); } catch (e) { /* column exists */ }
 });
 db.exec('CREATE TABLE IF NOT EXISTS fx_rates (currency TEXT PRIMARY KEY, rate REAL NOT NULL, updated_at TEXT, updated_by TEXT)');
+db.prepare("INSERT OR IGNORE INTO fx_rates (currency, rate, updated_at, updated_by) VALUES ('ZIG', 30, ?, 'default')").run(nowISO());
+db.prepare("INSERT OR IGNORE INTO fx_rates (currency, rate, updated_at, updated_by) VALUES ('ZAR', ?, ?, 'default')").run(100 / 5.8, nowISO());
 app.get('/api/fx', requireAuth, (req, res) => {
   const rates = {};
   db.prepare('SELECT currency, rate, updated_at FROM fx_rates WHERE rate > 0').all().forEach((r) => { rates[r.currency] = { rate: r.rate, updated_at: r.updated_at }; });
@@ -708,6 +710,18 @@ app.get('/api/backoffice/overview', requireBackOffice, (req, res) => {
      FROM orders o WHERE o.biz_date = ? AND o.status = 'paid'${f1}`
   ).get(...p1);
 
+  const pt = [date];
+  const ft = premisesFilter(req.user, pt);
+  let tenders = [];
+  try {
+    tenders = db.prepare(
+      `SELECT op.method, COALESCE(op.currency,'USD') AS currency, COUNT(*) AS n,
+              COALESCE(SUM(op.orig_amount), SUM(op.amount)) AS orig, SUM(op.amount) AS usd
+       FROM order_payments op JOIN orders o ON o.id = op.order_id
+       WHERE o.biz_date = ? AND o.status = 'paid'${ft} GROUP BY op.method, COALESCE(op.currency,'USD') ORDER BY usd DESC`
+    ).all(...pt);
+  } catch (e) { tenders = []; }
+
   const p2 = [date];
   const f2 = premisesFilter(req.user, p2);
   const byMethod = db.prepare(
@@ -785,7 +799,7 @@ app.get('/api/backoffice/overview', requireBackOffice, (req, res) => {
      WHERE s.biz_date = ?${f6} ORDER BY s.id DESC`
   ).all(...p6);
 
-  res.json({
+  res.json({ tenders,
     date, timezone: TZ, scoped: scope !== null,
     totals: {
       orders: totals.orders,
