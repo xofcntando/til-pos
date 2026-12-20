@@ -223,13 +223,13 @@ function backtest(values, dates, holdout) {
  * @returns {{dates:string[], items:Array<{id,name,category,qty:number[],revenue:number[]}>,
  *            revenue:number[], orders:number[]}}
  */
-function buildSeries(db, premisesId, fromDate, toDate) {
+async function buildSeries(db, premisesId, fromDate, toDate) {
   const dates = [];
   const span = dayDiff(fromDate, toDate);
   for (let i = 0; i <= span; i++) dates.push(addDays(fromDate, i));
   const pos = new Map(dates.map((d, i) => [d, i]));
 
-  const menu = db.prepare(
+  const menu = await db.prepare(
     `SELECT id, name, category, price, cost, is_component FROM menu_items
      WHERE premises_id = ? ORDER BY category, name`
   ).all(premisesId);
@@ -246,7 +246,7 @@ function buildSeries(db, premisesId, fromDate, toDate) {
   }));
   const byId = new Map(items.map((it) => [it.id, it]));
 
-  const rows = db.prepare(
+  const rows = await db.prepare(
     `SELECT o.biz_date, oi.menu_item_id, SUM(oi.qty) AS qty, SUM(oi.line_total) AS rev
      FROM order_items oi
      JOIN orders o ON o.id = oi.order_id
@@ -264,7 +264,7 @@ function buildSeries(db, premisesId, fromDate, toDate) {
     it.revenue[i] += Number(r.rev) || 0;
   }
 
-  const revRows = db.prepare(
+  const revRows = await db.prepare(
     `SELECT biz_date, SUM(total) AS total, COUNT(*) AS n
      FROM orders WHERE premises_id = ? AND biz_date BETWEEN ? AND ?
        AND status IN ('paid','part_refunded')
@@ -290,14 +290,14 @@ function buildSeries(db, premisesId, fromDate, toDate) {
 /**
  * Per-item demand forecast with measured accuracy and a suggested prep qty.
  */
-function demandForecast(db, premisesId, opts) {
+async function demandForecast(db, premisesId, opts) {
   const o = opts || {};
   const horizon = Math.max(1, Math.min(60, Number(o.horizon) || 14));
   const lookback = Math.max(28, Math.min(180, Number(o.lookback) || 84));
   const today = o.today || new Date().toISOString().slice(0, 10);
   const from = addDays(today, -lookback);
 
-  const series = buildSeries(db, premisesId, from, today);
+  const series = await buildSeries(db, premisesId, from, today);
 
   const perItem = [];
   let totalAbsErr = 0;
@@ -360,14 +360,14 @@ function demandForecast(db, premisesId, opts) {
 }
 
 /** Daily revenue + ticket forecast for the premises. */
-function revenueForecast(db, premisesId, opts) {
+async function revenueForecast(db, premisesId, opts) {
   const o = opts || {};
   const horizon = Math.max(1, Math.min(60, Number(o.horizon) || 14));
   const lookback = Math.max(28, Math.min(180, Number(o.lookback) || 84));
   const today = o.today || new Date().toISOString().slice(0, 10);
   const from = addDays(today, -lookback);
 
-  const series = buildSeries(db, premisesId, from, today);
+  const series = await buildSeries(db, premisesId, from, today);
   const revModel = fitSeries(series.revenue, series.dates, horizon);
   const ordModel = fitSeries(series.orders, series.dates, horizon);
   const revScore = backtest(series.revenue, series.dates, Math.min(14, horizon));
@@ -407,14 +407,14 @@ function revenueForecast(db, premisesId, opts) {
  * kitchen knows how much chicken, dough and cheese to pull, not how many
  * burgers to hope for.
  */
-function prepList(db, premisesId, opts) {
+async function prepList(db, premisesId, opts) {
   const o = opts || {};
   const today = o.today || new Date().toISOString().slice(0, 10);
   const target = o.date || addDays(today, 1);
 
-  const demand = demandForecast(db, premisesId, { horizon: Math.max(1, dayDiff(today, target) + 1), today });
+  const demand = await demandForecast(db, premisesId, { horizon: Math.max(1, dayDiff(today, target) + 1), today });
 
-  const recipes = db.prepare(
+  const recipes = await db.prepare(
     `SELECT r.*, m.name AS item_name FROM recipes r
      JOIN menu_items m ON m.id = r.menu_item_id
      WHERE r.premises_id = ? AND r.active = 1`
@@ -423,7 +423,7 @@ function prepList(db, premisesId, opts) {
 
   const linesByRecipe = new Map();
   for (const r of recipes) {
-    linesByRecipe.set(r.id, db.prepare('SELECT * FROM recipe_lines WHERE recipe_id = ?').all(r.id));
+    linesByRecipe.set(r.id, await db.prepare('SELECT * FROM recipe_lines WHERE recipe_id = ?').all(r.id));
   }
 
   const components = new Map(); // component id -> {name, qty, unit, cost, sources[]}
