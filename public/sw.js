@@ -3,13 +3,13 @@
    never cached; they are queued in IndexedDB by offline.js and replayed. */
 'use strict';
 
-const VERSION = 'ntando-v8-offline-1';
+const VERSION = 'ntando-v9-ui-1';
 const SHELL = `${VERSION}-shell`;
 const DATA = `${VERSION}-data`;
 
 const SHELL_FILES = [
   '/', '/index.html', '/demo.html',
-  '/styles.css', '/v3.css', '/v4.css', '/v5.css', '/v6.css', '/v7.css', '/v8.css',
+  '/styles.css', '/v3.css', '/v4.css', '/v5.css', '/v6.css', '/v7.css', '/v8.css', '/v9.css', '/demo.css', '/demo.js',
   '/v7-boot.js', '/app.js', '/v3.js', '/v4.js', '/v5.js', '/v6.js', '/v7.js', '/v8.js',
   '/offline.js', '/printer.js', '/status.js', '/ready.js', '/staff.js',
   '/invoice-ui.js', '/receipt-ui.js', '/po-print.js', '/po-print.css',
@@ -113,6 +113,9 @@ self.addEventListener('fetch', (e) => {
   }
 
   if (url.pathname === '/pricing' || url.pathname === '/pricing.json') return;
+  // Media and Range requests (video seeking) must go straight to the network:
+  // the cache cannot answer partial-content requests.
+  if (url.pathname.startsWith('/media/') || req.headers.has('range') || /\.(mp4|webm|mov)$/i.test(url.pathname)) return;
   // Static assets: cache-first (version bump refreshes the shell).
   e.respondWith(cacheFirst(req));
 });

@@ -1,0 +1,158 @@
+/* TIL v9 - UI refinement layer (loaded last)
+   Fixes: top bar and cart overflow on 1024-1366px tills, toast overlap, cramped charge row.
+   Adds: sticky glass top bar, smoother cards, focus rings, nicer scrollbars, motion preferences. */
+
+:root { --v9-ease: cubic-bezier(.2,.7,.2,1); }
+
+/* ---------- Global polish ---------- */
+html { -webkit-tap-highlight-color: transparent; scroll-behavior: smooth; }
+::selection { background: var(--brand-glow); color: var(--text); }
+:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 8px; }
+button, .btn, .menu-card, .chip, .cat-tab { transition: transform .14s var(--v9-ease), box-shadow .18s var(--v9-ease), border-color .15s, background .15s, color .15s; }
+button:active:not(:disabled), .menu-card:active { transform: scale(.975); }
+button:disabled { cursor: not-allowed; }
+* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: var(--line); border-radius: 8px; }
+*::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
+
+/* ---------- Till top bar: never overflow ---------- */
+html .topbar {
+  height: auto; min-height: 62px; padding: 8px 16px; gap: 10px;
+  background: color-mix(in srgb, var(--bg-2) 86%, transparent);
+  backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%);
+  position: relative; z-index: 20;
+}
+html .topbar > * { min-width: 0; }
+html .topbar .tb-brand { flex: 0 0 auto; }
+html .topbar .tb-title { white-space: nowrap; }
+html .topbar .tb-sub { white-space: nowrap; }
+html .tb-premises { flex: 0 1 auto; max-width: 210px; }
+html .tb-premises .p-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html .tb-spacer { flex: 1 1 8px; }
+html .topbar .btn-sm { padding: 8px 12px; font-size: 12.5px; white-space: nowrap; flex: 0 0 auto; border-radius: 10px; }
+html[data-ui="beta"] .topbar .btn-sm { padding: 8px 12px; font-size: 12.5px; }
+html .topbar #netPill, html .topbar [id^="devChip"], html .topbar .tb-clock, html .topbar .tb-user, html .topbar #tillThemeSlot { flex: 0 0 auto; }
+html .topbar [id^="devChip"] { margin-right: 0 !important; }
+html .theme-btn { width: auto; min-width: 36px; height: 36px; padding: 0 11px; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+html .topbar { flex-wrap: wrap; row-gap: 6px; }
+html .tb-clock { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1500px) {
+  html .topbar .tb-sub { display: none; }
+  html .topbar .tb-user .u-role { display: none; }
+  html[data-ui="beta"] .tb-mark-img { width: 38px; height: 38px; }
+}
+@media (max-width: 1400px) {
+  html .topbar [id^="devChip"] { font-size: 0; padding: 8px 10px; }
+  html .topbar [id^="devChip"] span:first-child { font-size: 12px; }
+  html .topbar [id^="devChip"] span:not(:first-child) { display: none; }
+}
+@media (max-width: 1320px) {
+  html .topbar .tb-user > div:last-child { display: none; }
+  html .tb-premises .p-code { display: none; }
+  html .tb-premises { max-width: 150px; }
+}
+@media (max-width: 1180px) {
+  html .topbar { flex-wrap: wrap; row-gap: 8px; }
+  html .tb-divider { display: none; }
+  html .tb-spacer { display: none; }
+}
+
+/* ---------- Till body: cart pane never clips ---------- */
+html .till-body { grid-template-columns: minmax(0, 1fr) clamp(340px, 31vw, 420px); }
+html .menu-pane, html .cart-pane { min-width: 0; }
+html .cart-pane { overflow: hidden; box-shadow: -12px 0 32px rgba(0,0,0,.18); }
+html .cart-head { position: sticky; top: 0; }
+html #orderCtx { padding: 12px 14px 4px; overflow-y: auto; max-height: 30%; flex: 0 0 auto; }
+html .order-ctx { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: end; }
+html .order-ctx .field { min-width: 0; }
+html .order-ctx .input, html .order-ctx .btn { width: 100%; min-width: 0; }
+html .discount-row { display: flex; gap: 8px; min-width: 0; }
+html .discount-row .input { flex: 1 1 auto; min-width: 0; }
+html .discount-row .btn { flex: 0 0 auto; }
+html .cart-items { min-height: 90px; }
+html .cart-line { border-radius: 14px; transition: border-color .15s, background .15s; }
+html .cart-line:hover { border-color: var(--brand-glow); }
+html .cart-empty .ce-icon { font-size: 38px; filter: grayscale(.4); }
+html .cart-foot { padding: 12px 14px 14px; box-shadow: 0 -10px 30px rgba(0,0,0,.18); }
+html .cart-foot { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+html .cart-foot > * { flex: 0 0 100%; min-width: 0; }
+html .cart-foot > .beta-chips { flex: 0 0 auto; margin: 0 0 6px; }
+html[data-ui="beta"] .beta-chips { margin-bottom: 6px; }
+html .beta-chip { padding: 6px 10px; font-size: 11.5px; }
+html .cart-foot > .discount-row { flex: 1 1 130px; margin: 0 0 6px; }
+html .cart-foot .sum-row { padding: 2px 0; font-size: 12.5px; }
+html .cart-items { min-height: 150px; }
+html .sum-row.total { align-items: baseline; padding-top: 10px; margin-top: 4px; border-top: 1px dashed var(--line); }
+html .sum-row.total .mono { color: var(--accent-soft); letter-spacing: -.01em; }
+
+/* Action row: secondary buttons in a tidy grid, Charge takes a full-width row */
+html .cart-foot > div[style*="display:flex"][style*="margin-top"] {
+  display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px !important;
+}
+html .cart-foot > div[style*="display:flex"][style*="margin-top"] .btn { flex: none !important; width: 100%; min-width: 0; padding: 10px 6px; font-size: 13px; white-space: nowrap; }
+html .cart-foot #payBtn {
+  grid-column: 1 / -1; order: -1; min-height: 56px; font-size: 17px; font-weight: 800; border-radius: 14px;
+  box-shadow: 0 12px 28px var(--brand-glow);
+}
+html .cart-foot #payBtn:disabled { box-shadow: none; opacity: .5; }
+html .cart-foot #payBtn:not(:disabled):hover { transform: translateY(-1px); box-shadow: 0 16px 34px var(--brand-glow); }
+
+/* ---------- Menu ---------- */
+html .menu-pane { padding: 14px 16px 0; }
+html .cat-tabs { padding: 2px 2px 12px; }
+html .cat-tab { white-space: nowrap; }
+html[data-ui="beta"] .menu-grid { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 12px; padding-bottom: 20px; }
+html .menu-card { border-radius: 16px; position: relative; overflow: hidden; }
+html .menu-card::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: linear-gradient(180deg, var(--brand), var(--brand-2));
+  opacity: 0; transition: opacity .18s;
+}
+html .menu-card:hover::before { opacity: 1; }
+html .menu-card:hover { transform: translateY(-2px); box-shadow: 0 14px 30px rgba(0,0,0,.28), 0 0 0 1px var(--brand-glow); }
+html .menu-card .mc-price { font-variant-numeric: tabular-nums; }
+
+/* ---------- Toasts: bottom-left so they never cover the top bar or Charge ---------- */
+html #toastWrap { top: auto; right: auto; left: 18px; bottom: 64px; transform: none; align-items: flex-start; pointer-events: none; max-width: min(92vw, 420px); }
+html .toast { pointer-events: auto; border-radius: 14px; backdrop-filter: blur(10px); box-shadow: 0 16px 40px rgba(0,0,0,.4); animation: v9Toast .26s var(--v9-ease); }
+@keyframes v9Toast { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
+
+/* ---------- Modals ---------- */
+html .modal, html .modal-card, html .dialog { border-radius: 20px; }
+html .modal-backdrop, html .overlay { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+
+/* ---------- Back office ---------- */
+html .bo-card { border-radius: 18px; transition: border-color .18s, box-shadow .18s; }
+html .bo-card:hover { border-color: var(--brand-glow); }
+html .bo-nav-item { transition: background .15s, color .15s, transform .12s; }
+html .bo-nav-item:hover { transform: translateX(2px); }
+html table { border-collapse: separate; border-spacing: 0; }
+html .bo-main table thead th { position: sticky; top: 0; background: var(--bg-2); z-index: 1; }
+html .bo-main table tbody tr { transition: background .12s; }
+html .bo-main table tbody tr:hover { background: var(--panel-2); }
+
+/* ---------- Narrow tills / tablets ---------- */
+@media (max-width: 900px) {
+  html .till-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  html .cart-pane { max-height: 52vh; border-left: 0; border-top: 1px solid var(--line-soft); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+
+/* ---------- Compact order context so the ticket gets the room ---------- */
+html #orderCtx .input { padding: 8px 11px; font-size: 14px; }
+html #orderCtx .field label { font-size: 10px; }
+html #orderCtx .field { gap: 4px; }
+html #orderCtx #custBtn { padding: 9px 10px; }
+html #orderCtx .discount-row { margin-bottom: 6px !important; }
+html #typeChipsTill { margin-bottom: 8px !important; }
+html .cart-line { padding: 8px 11px; }
+@media (max-width: 1400px) {
+  html .topbar { gap: 8px; }
+  html .topbar #netPill { font-size: 0; padding: 7px 9px; margin-right: 0; gap: 0; }
+  html .topbar #netPill i { margin: 0; }
+  html .topbar .tb-title .beta-logo-mark { display: none; }
+}
