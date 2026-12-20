@@ -390,7 +390,7 @@ app.get('/api/shift/current', requireRole('operator'), (req, res) => {
   if (!shift) return res.json({ shift: null });
   const t = app.locals.shiftTotals(shift);
   const mix = app.locals.methodTotals(shift.id);
-  res.json({ shift, totals: { orders: t.orders, sales: t.net, cash: t.cashSales, mobile: mix.mobile, card: mix.card, expected: t.expected } });
+  res.json({ shift, totals: { orders: t.orders, sales: t.net, cash: t.cashSales, mobile: mix.mobile, card: mix.card, expected: t.expected, wallets: mix.wallets, foreign: mix.foreign } });
 });
 
 app.post('/api/shift/open', requireRole('operator'), (req, res) => {
@@ -411,6 +411,29 @@ app.post('/api/shift/open', requireRole('operator'), (req, res) => {
 
 ['counts_json TEXT', 'mobile_expected REAL', 'mobile_counted REAL', 'mobile_variance REAL'].forEach((c) => {
   try { db.exec('ALTER TABLE shifts ADD COLUMN ' + c); } catch (e) { /* column exists */ }
+});
+db.exec('CREATE TABLE IF NOT EXISTS fx_rates (currency TEXT PRIMARY KEY, rate REAL NOT NULL, updated_at TEXT, updated_by TEXT)');
+app.get('/api/fx', requireAuth, (req, res) => {
+  const rates = {};
+  db.prepare('SELECT currency, rate, updated_at FROM fx_rates WHERE rate > 0').all().forEach((r) => { rates[r.currency] = { rate: r.rate, updated_at: r.updated_at }; });
+  res.json({ base: 'USD', rates });
+});
+app.post('/api/fx', requireRole('operator', 'manager', 'admin'), (req, res) => {
+  const b = req.body || {};
+  const c = String(b.currency || '').toUpperCase();
+  const rate = Number(b.rate);
+  if (!['ZIG', 'ZAR'].includes(c) || !(rate > 0)) return fail(res, 400, 'Currency must be ZIG or ZAR and rate above 0');
+  let approver = req.user;
+  if (req.user.role === 'operator') {
+    const a = findApprover(req, req.user.premises_id, b.manager_pin);
+    if (a.locked) return fail(res, 429, 'Too many wrong PINs. Try again later.');
+    if (!a.user) return fail(res, 403, 'Manager PIN required to change exchange rates');
+    approver = a.user;
+  }
+  db.prepare('INSERT INTO fx_rates (currency, rate, updated_at, updated_by) VALUES (?,?,?,?) ON CONFLICT(currency) DO UPDATE SET rate=excluded.rate, updated_at=excluded.updated_at, updated_by=excluded.updated_by')
+    .run(c, rate, nowISO(), approver.username || approver.full_name);
+  audit(req.user, 'FX_RATE_SET', `1 USD = ${rate} ${c} (approved by ${approver.full_name})`, 0);
+  res.json({ ok: true, currency: c, rate });
 });
 const COUNT_KEYS = ['USD_CASH', 'ZIG_CASH', 'ZAR_CASH', 'CARD_VISA', 'INNBUCKS', 'ECOCASH', 'ONEMONEY'];
 app.post('/api/shift/close', requireRole('operator'), (req, res) => {
@@ -441,6 +464,18 @@ app.post('/api/shift/close', requireRole('operator'), (req, res) => {
   const walletKeys = ['INNBUCKS', 'ECOCASH', 'ONEMONEY'];
   const walletCounted = money(walletKeys.reduce((a, k) => a + (counts[k] || 0), 0));
   const anyWallet = walletKeys.some((k) => counts[k] !== undefined);
+  const wfx = [['ZIG_CASH', 'ZIG', mix.foreign.ZIG], ['ZAR_CASH', 'ZAR', mix.foreign.ZAR]];
+  wfx.forEach(([k, c, e]) => {
+    counts['_' + c + '_expected'] = money(e || 0);
+    counts['_' + c + '_variance'] = counts[k] !== undefined ? money(counts[k] - (e || 0)) : null;
+    if (counts['_' + c + '_variance']) audit(req.user, c + '_VARIANCE', `${c} cash expected ${(e || 0).toFixed(2)} counted ${counts[k].toFixed(2)}`, counts['_' + c + '_variance']);
+  });
+  walletKeys.forEach((k) => {
+    const e = mix.wallets[k] || 0;
+    counts['_' + k + '_expected'] = money(e);
+    counts['_' + k + '_variance'] = counts[k] !== undefined ? money(counts[k] - e) : null;
+    if (counts['_' + k + '_variance']) audit(req.user, k + '_VARIANCE', `${k} expected ${e.toFixed(2)} counted ${counts[k].toFixed(2)}`, counts['_' + k + '_variance']);
+  });
   counts._card_expected = money(mix.card || 0);
   counts._card_variance = counts.CARD_VISA !== undefined ? money(counts.CARD_VISA - (mix.card || 0)) : null;
   counts._wallet_expected = money(mix.mobile || 0);
@@ -448,7 +483,7 @@ app.post('/api/shift/close', requireRole('operator'), (req, res) => {
   if (counts._card_variance !== null && Math.abs(counts._card_variance) > 0.009) audit(req.user, 'CARD_VARIANCE', `card expected ${counts._card_expected.toFixed(2)} counted ${counts.CARD_VISA.toFixed(2)}`, counts._card_variance);
   if (counts._wallet_variance !== null && Math.abs(counts._wallet_variance) > 0.009) audit(req.user, 'WALLET_VARIANCE', `wallets expected ${counts._wallet_expected.toFixed(2)} counted ${walletCounted.toFixed(2)}`, counts._wallet_variance);
   db.prepare('UPDATE shifts SET counts_json = ? WHERE id = ?').run(JSON.stringify(counts), shift.id);
-  audit(req.user, 'SHIFT_COUNTS', Object.entries(counts).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', '), 0);
+  audit(req.user, 'SHIFT_COUNTS', Object.entries(counts).filter(([k, v]) => k[0] !== '_' && v !== null).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', '), 0);
 
   db.prepare(
     `UPDATE shifts SET closed_at = ?, counted_cash = ?, expected_cash = ?,
@@ -1279,6 +1314,9 @@ require('./api3')(app, {
   bizDate,
   bizHour,
   nowISO
+});
+['currency TEXT DEFAULT \'USD\'', 'orig_amount REAL', 'rate REAL DEFAULT 1'].forEach((c) => {
+  try { db.exec('ALTER TABLE order_payments ADD COLUMN ' + c); } catch (e) { /* exists */ }
 });
 
 require('./api4')(app, {

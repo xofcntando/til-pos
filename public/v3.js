@@ -1598,6 +1598,8 @@
                <button class="btn btn-primary" id="confirmPay">Complete sale</button>`
     });
 
+    state.fx = state.fx || {};
+    api('/api/fx').then((r) => { state.fx = r.rates || {}; renderSplitRows(cartTotals()); }).catch(() => {});
     renderSplitRows(t);
     $('#addTender').addEventListener('click', () => {
       state.v3.payments.push({ method: 'card', amount: 0 });
@@ -1605,31 +1607,67 @@
     });
     $('#fillRest').addEventListener('click', () => {
       const tt = cartTotals();
-      const paid = state.v3.payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+      const lastP = state.v3.payments[state.v3.payments.length - 1] || {};
+      const paid = state.v3.payments.slice(0, -1).reduce((s, p) => s + toUsd(p), 0);
       const rest = r2(tt.total - paid);
       if (rest > 0) {
         if (!state.v3.payments.length) state.v3.payments.push({ method: 'cash', amount: 0 });
-        state.v3.payments[state.v3.payments.length - 1].amount = rest;
+        const rr = (lastP.currency && lastP.currency !== 'USD') ? (((state.fx || {})[lastP.currency] || {}).rate || 1) : 1;
+        state.v3.payments[state.v3.payments.length - 1].amount = r2(rest * rr);
         renderSplitRows(tt);
       }
     });
     $('#confirmPay').addEventListener('click', completeSaleV3);
   };
 
+  const toUsd = (p) => {
+    const c = p.currency || 'USD';
+    if (c === 'USD') return Number(p.amount) || 0;
+    const r = ((state.fx || {})[c] || {}).rate;
+    return r ? (Number(p.amount) || 0) / r : 0;
+  };
+  async function setRate() {
+    const c = (window.prompt('Currency to set (ZIG or ZAR)') || '').toUpperCase();
+    if (!['ZIG', 'ZAR'].includes(c)) return;
+    const rate = Number(window.prompt('Today\'s rate: how many ' + c + ' per 1 USD?'));
+    if (!(rate > 0)) return;
+    const pin = state.user.role === 'operator' ? window.prompt('Manager PIN to approve') : '';
+    try {
+      await api('/api/fx', { method: 'POST', body: { currency: c, rate, manager_pin: pin } });
+      const r = await api('/api/fx'); state.fx = r.rates; renderSplitRows(cartTotals());
+      toast('Rate saved: 1 USD = ' + rate + ' ' + c, 'ok');
+    } catch (e) { toast(e.message, 'bad'); }
+  }
+
   function renderSplitRows(t) {
     const wrap = $('#splitRows');
     if (!wrap) return;
-    wrap.innerHTML = state.v3.payments.map((p, i) => `
+    const fxs = Object.entries(state.fx || {}).map(([c, v]) => `${c} ${v.rate}`).join(' \u00b7 ') || 'no rates set';
+    const fxLine = `<div style="font-size:12px;color:var(--text-dim);margin-bottom:6px">1 USD = ${fxs} <button class="btn btn-ghost btn-sm" id="setFx" style="margin-left:6px">Set rates</button></div>`;
+    wrap.innerHTML = fxLine + state.v3.payments.map((p, i) => `
       <div class="split-row">
         <select data-pm="${i}">
-          ${['cash', 'card', 'mobile', 'voucher', 'transfer'].map((m) =>
+          ${['cash', 'card', 'innbucks', 'ecocash', 'onemoney', 'mobile', 'voucher', 'transfer'].map((m) =>
             `<option value="${m}" ${p.method === m ? 'selected' : ''}>${m}</option>`).join('')}
+        </select>
+        <select data-pc="${i}" style="max-width:78px">
+          ${['USD'].concat(Object.keys(state.fx || {})).map((c) =>
+            `<option value="${c}" ${(p.currency || 'USD') === c ? 'selected' : ''}>${c}</option>`).join('')}
         </select>
         <input data-pa="${i}" type="number" min="0" step="0.01" value="${(Number(p.amount) || 0).toFixed(2)}" />
         <input data-pr="${i}" placeholder="ref" value="${esc(p.reference || '')}" />
         <button class="rm" data-pd="${i}" title="Remove">\u00d7</button>
       </div>`).join('');
 
+    const sf = $('#setFx'); if (sf) sf.addEventListener('click', setRate);
+    $$('[data-pc]', wrap).forEach((el) => el.addEventListener('change', () => {
+      const pp = state.v3.payments[Number(el.dataset.pc)];
+      const usd = toUsd(pp);
+      pp.currency = el.value;
+      const r = el.value === 'USD' ? 1 : (((state.fx || {})[el.value] || {}).rate || 1);
+      pp.amount = Math.round(usd * r * 100) / 100;
+      renderSplitRows(cartTotals());
+    }));
     $$('[data-pm]', wrap).forEach((el) => el.addEventListener('change', () => {
       state.v3.payments[Number(el.dataset.pm)].method = el.value;
       updateSplitTotals(t);
@@ -1651,9 +1689,9 @@
   }
 
   function updateSplitTotals(t) {
-    const paid = r2(state.v3.payments.reduce((s, p) => s + (Number(p.amount) || 0), 0));
+    const paid = r2(state.v3.payments.reduce((s, p) => s + toUsd(p), 0));
     const cash = r2(state.v3.payments.filter((p) => p.method === 'cash')
-      .reduce((s, p) => s + (Number(p.amount) || 0), 0));
+      .reduce((s, p) => s + toUsd(p), 0));
     const change = r2(Math.max(0, paid - t.total));
     const box = $('#splitTotal');
     const amt = $('#tenderedAmt');
@@ -1687,7 +1725,7 @@
       customer_id: v.customer ? v.customer.id : null,
       promo_code: v.promo ? v.promo.code : null,
       payments: state.v3.payments.map((p) => ({
-        method: p.method, amount: Number(p.amount) || 0, reference: p.reference || null
+        method: p.method, amount: Number(p.amount) || 0, currency: p.currency || 'USD', reference: p.reference || null
       })),
       // Idempotency key: replaying this sale (retry, timeout, offline sync) never double-books it.
       client_id: window.TILOffline ? window.TILOffline.newId() : undefined

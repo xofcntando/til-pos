@@ -616,6 +616,7 @@ async function showShiftPanel() {
   const expected = t.expected !== undefined ? t.expected : Math.round((s.opening_float + t.cash) * 100) / 100;
   const mobileExp = Number(t.mobile) || 0;
   const cardExp = Number(t.card) || 0;
+  const expMap = { ZIG_CASH: (t.foreign || {}).ZIG || 0, ZAR_CASH: (t.foreign || {}).ZAR || 0, CARD_VISA: cardExp, INNBUCKS: (t.wallets || {}).INNBUCKS || 0, ECOCASH: (t.wallets || {}).ECOCASH || 0, ONEMONEY: (t.wallets || {}).ONEMONEY || 0 };
 
   const body = `
     <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:14px">
@@ -634,9 +635,9 @@ async function showShiftPanel() {
     </div>` : ''}
     <div class="field" style="margin-top:12px">
       <label>Record other money counted (leave blank if none)</label>
-      <div style="font-size:12px;color:var(--text-dim);margin:2px 0 8px">Expected - card: ${money(cardExp)} · wallets (InnBucks + EcoCash + OneMoney): ${money(mobileExp)}</div>
+      <div style="font-size:12px;color:var(--text-dim);margin:2px 0 8px">Card is counted in USD. ZiG and Rand cash are counted in their own currency.</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        ${[['ZIG_CASH','ZiG cash'],['ZAR_CASH','Rand (ZAR) cash'],['CARD_VISA','Visa / card total'],['INNBUCKS','InnBucks'],['ECOCASH','EcoCash'],['ONEMONEY','OneMoney']].map(([k, l]) => `<label style="font-size:11px;color:var(--text-dim)">${l}<input class="input mono" data-count="${k}" type="number" min="0" step="0.01" placeholder="0.00" /></label>`).join('')}
+        ${[['ZIG_CASH','ZiG cash'],['ZAR_CASH','Rand (ZAR) cash'],['CARD_VISA','Visa / card total'],['INNBUCKS','InnBucks'],['ECOCASH','EcoCash'],['ONEMONEY','OneMoney']].map(([k, l]) => `<label style="font-size:11px;color:var(--text-dim)">${l} - expected ${expMap[k].toFixed(2)}<input class="input mono" data-count="${k}" type="number" min="0" step="0.01" placeholder="0.00" /></label>`).join('')}
       </div>
     </div>
     <div class="field" style="margin-top:12px">
@@ -668,12 +669,13 @@ async function showShiftPanel() {
     el.style.color = v === 0 ? 'var(--ok-soft)' : (v > 0 ? 'var(--info-soft)' : 'var(--bad-soft)');
   };
   const extraVar = () => {
-    const g = (k) => { const i = document.querySelector('[data-count="' + k + '"]'); return i && i.value !== '' ? Number(i.value) : null; };
-    const w = ['INNBUCKS', 'ECOCASH', 'ONEMONEY'].map(g).filter((x) => x !== null);
     const f = (v) => (v > 0 ? '+' : '') + v.toFixed(2);
-    const c = g('CARD_VISA');
-    const box = $('#extraVar'); if (!box) return;
-    box.innerHTML = [c !== null ? 'Card variance ' + f(c - cardExp) : '', w.length ? 'Wallet variance ' + f(w.reduce((a, b) => a + b, 0) - mobileExp) : ''].filter(Boolean).join(' &nbsp;·&nbsp; ');
+    const out = [];
+    document.querySelectorAll('[data-count]').forEach((i) => {
+      if (i.value === '') return;
+      out.push(i.dataset.count.replace('_', ' ') + ' ' + f(Number(i.value) - (expMap[i.dataset.count] || 0)));
+    });
+    const box = $('#extraVar'); if (box) box.innerHTML = out.join(' &nbsp;·&nbsp; ');
   };
   document.querySelectorAll('[data-count]').forEach((i) => i.addEventListener('input', extraVar));
   counted.addEventListener('input', updateVar);
@@ -1404,7 +1406,7 @@ async function viewShifts(content) {
               <td class="num">${s.expected_cash == null ? '—' : money(s.expected_cash)}</td>
               <td class="num">${s.counted_cash == null ? '—' : money(s.counted_cash)}</td>
               <td class="num">${v == null ? '—' : `<span class="pill ${cls}">${v > 0 ? '+' : ''}${money(v)}</span>`}</td>
-              <td style="color:var(--text-dim);font-size:12px">${(() => { try { const c = JSON.parse(s.counts_json || '{}'); delete c.USD_CASH; const cv = c._card_variance, wv = c._wallet_variance; const ex = Object.keys(c).filter((k) => k[0] !== '_'); return ex.map((k) => `${esc(k.replace('_', ' '))} ${Number(c[k]).toFixed(2)}`).join('<br>') + (cv != null ? `<br>Card var ${cv.toFixed(2)}` : '') + (wv != null ? `<br>Wallet var ${wv.toFixed(2)}` : '') || '—'; } catch (e) { return '—'; } })()}</td>
+              <td style="color:var(--text-dim);font-size:12px">${(() => { try { const c = JSON.parse(s.counts_json || '{}'); delete c.USD_CASH; const vs = Object.keys(c).filter((k) => /_variance$/.test(k) && c[k] != null && Math.abs(c[k]) > 0.009); const ex = Object.keys(c).filter((k) => k[0] !== '_'); return ex.map((k) => `${esc(k.replace('_', ' '))} ${Number(c[k]).toFixed(2)}`).join('<br>') + vs.map((k) => `<br>${esc(k.slice(1, -9).replace('_', ' '))} var ${c[k] > 0 ? '+' : ''}${c[k].toFixed(2)}`).join('') || '—'; } catch (e) { return '—'; } })()}</td>
               <td><span class="pill ${s.status === 'open' ? 'info' : 'ok'}">${esc(s.status)}</span></td>
             </tr>`;
           }).join('')}</tbody>

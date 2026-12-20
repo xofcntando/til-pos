@@ -14,7 +14,7 @@
 const crypto = require('crypto');
 const { ORDER_TYPES, getVertical, verticalList, VERTICAL_KEYS } = require('./verticals');
 
-const METHODS = ['cash', 'card', 'mobile', 'voucher', 'transfer'];
+const METHODS = ['cash', 'card', 'mobile', 'voucher', 'transfer', 'innbucks', 'ecocash', 'onemoney'];
 
 function isoAddDays(iso, n) {
   const d = new Date(iso + 'T12:00:00Z');
@@ -281,15 +281,31 @@ module.exports = function register(app, ctx) {
     /* ------------------------------ payments ------------------------- */
     let payments;
     if (Array.isArray(b.payments) && b.payments.length) {
-      payments = b.payments.map((p) => ({
-        method: METHODS.includes(p.method) ? p.method : 'cash',
-        amount: money(Math.max(0, Number(p.amount) || 0)),
-        reference: String(p.reference || '').slice(0, 60) || null
-      }));
+      const fxRows = db.prepare('SELECT currency, rate FROM fx_rates').all();
+      const fxRate = (c) => { const r = fxRows.find((x) => x.currency === c); return r && r.rate > 0 ? Number(r.rate) : null; };
+      payments = [];
+      for (const p of b.payments) {
+        const cc = String(p.currency || 'USD').toUpperCase();
+        const entered = Math.max(0, Number(p.amount) || 0);
+        let rate = 1;
+        if (cc !== 'USD') {
+          rate = fxRate(cc);
+          if (!rate) return fail(res, 400, `No exchange rate set for ${cc}. Ask a manager to set today's rate.`);
+        }
+        payments.push({
+          method: METHODS.includes(p.method) ? p.method : 'cash',
+          amount: money(entered / rate),
+          currency: cc === 'USD' ? 'USD' : cc,
+          orig_amount: money(entered),
+          rate,
+          reference: String(p.reference || '').slice(0, 60) || null
+        });
+      }
     } else {
       payments = [{
         method: METHODS.includes(b.payment_method) ? b.payment_method : 'cash',
         amount: money(Number(b.tendered) || total),
+        currency: 'USD', orig_amount: money(Number(b.tendered) || total), rate: 1,
         reference: null
       }];
     }
@@ -340,8 +356,8 @@ module.exports = function register(app, ctx) {
          VALUES (?,?,?,?,?,?)`
       );
       const insPay = db.prepare(
-        `INSERT INTO order_payments (order_id, method, amount, reference, created_at)
-         VALUES (?,?,?,?,?)`
+        `INSERT INTO order_payments (order_id, method, amount, reference, created_at, currency, orig_amount, rate)
+         VALUES (?,?,?,?,?,?,?,?)`
       );
       const insMove = db.prepare(
         `INSERT INTO stock_movements (premises_id, menu_item_id, delta, balance, reason, reference, user_id, at)
@@ -360,12 +376,15 @@ module.exports = function register(app, ctx) {
          reports reflect money that actually stayed in the till. */
       let changeLeft = change;
       for (let i = payments.length - 1; i >= 0; i--) {
-        if (payments[i].method !== 'cash' || changeLeft <= 0) continue;
+        if (payments[i].method !== 'cash' || payments[i].currency !== 'USD' || changeLeft <= 0) continue;
         const take = Math.min(changeLeft, payments[i].amount);
         payments[i].amount = money(payments[i].amount - take);
+        payments[i].orig_amount = payments[i].amount;
         changeLeft = money(changeLeft - take);
       }
-      for (const p of payments) insPay.run(orderId, p.method, p.amount, p.reference, nowISO());
+      // Change still owed (customer paid in ZiG/ZAR) is handed back in USD from the USD drawer.
+      if (changeLeft > 0) payments.push({ method: 'cash', amount: -changeLeft, currency: 'USD', orig_amount: -changeLeft, rate: 1, reference: 'change' });
+      for (const p of payments) insPay.run(orderId, p.method, p.amount, p.reference, nowISO(), p.currency || 'USD', p.orig_amount, p.rate || 1);
 
       if (customer) {
         db.prepare(
@@ -757,8 +776,10 @@ module.exports = function register(app, ctx) {
        WHERE o.shift_id = ? AND o.status != 'void' GROUP BY op.method`
     ).all(shift.id);
 
-    const cashSales = money(byMethod.filter((m) => m.method === 'cash')
-      .reduce((s, m) => s + Number(m.amount), 0));
+    const cashSales = money(Number((db.prepare(
+      `SELECT SUM(op.amount) AS a FROM order_payments op JOIN orders o ON o.id = op.order_id
+       WHERE o.shift_id = ? AND o.status != 'void' AND op.method = 'cash' AND COALESCE(op.currency,'USD') = 'USD'`
+    ).get(shift.id) || {}).a) || 0);
 
     const moves = db.prepare('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id').all(shift.id);
     const cashIn = money(moves.filter((m) => m.kind === 'in').reduce((s, m) => s + Number(m.amount), 0));
@@ -840,10 +861,17 @@ module.exports = function register(app, ctx) {
       .reduce((s, r) => s + Number(r.amount), 0));
     const cash = get('cash');
     const card = get('card');
-    const mobile = money(get('mobile') + get('ecocash') + get('onemoney'));
-    const other = money(rows.filter((r) => !['cash', 'card', 'mobile', 'ecocash', 'onemoney']
+    const wallets = { INNBUCKS: get('innbucks'), ECOCASH: get('ecocash'), ONEMONEY: get('onemoney') };
+    const mobile = money(get('mobile') + wallets.INNBUCKS + wallets.ECOCASH + wallets.ONEMONEY);
+    const other = money(rows.filter((r) => !['cash', 'card', 'mobile', 'ecocash', 'onemoney', 'innbucks']
       .includes(r.method)).reduce((s, r) => s + Number(r.amount), 0));
-    return { cash, card, mobile, other };
+    const fx = db.prepare(
+      `SELECT op.currency AS c, SUM(op.orig_amount) AS a FROM order_payments op JOIN orders o ON o.id = op.order_id
+       WHERE o.shift_id = ? AND o.status != 'void' AND op.method = 'cash' AND op.currency IN ('ZIG','ZAR') GROUP BY op.currency`
+    ).all(shiftId);
+    const foreign = { ZIG: 0, ZAR: 0 };
+    fx.forEach((r) => { foreign[r.c] = money(Number(r.a) || 0); });
+    return { cash, card, mobile, other, wallets, foreign };
   }
 
   /* Denominations are optional but they are what makes a cash-up       */
