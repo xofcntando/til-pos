@@ -624,13 +624,19 @@ async function showShiftPanel() {
       <div class="kpi"><div class="k-label">Opening float</div><div class="k-value">${money(s.opening_float)}</div></div>
     </div>
     <div class="field">
-      <label>Counted cash in drawer</label>
+      <label>Counted cash in drawer (USD)</label>
       <input class="input mono" id="countedInput" type="number" min="0" step="0.5" value="${expected.toFixed(2)}" />
     </div>
     ${mobileExp > 0 ? `<div class="field" style="margin-top:12px">
       <label>Mobile money received (EcoCash etc.) - expected ${money(mobileExp)}</label>
       <input class="input mono" id="countedMobile" type="number" min="0" step="0.01" value="${mobileExp.toFixed(2)}" />
     </div>` : ''}
+    <div class="field" style="margin-top:12px">
+      <label>Record other money counted (leave blank if none)</label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        ${[['ZIG_CASH','ZiG cash'],['ZAR_CASH','Rand (ZAR) cash'],['CARD_VISA','Visa / card total'],['INNBUCKS','InnBucks'],['ECOCASH','EcoCash'],['ONEMONEY','OneMoney']].map(([k, l]) => `<label style="font-size:11px;color:var(--text-dim)">${l}<input class="input mono" data-count="${k}" type="number" min="0" step="0.01" placeholder="0.00" /></label>`).join('')}
+      </div>
+    </div>
     <div class="field" style="margin-top:12px">
       <label>Notes (optional)</label>
       <input class="input" id="closeNotes" placeholder="e.g. short by $2 — pending investigation" />
@@ -666,6 +672,7 @@ async function showShiftPanel() {
       const res = await api('/api/shift/close', {
         method: 'POST',
         body: { counted_cash: Number(counted.value) || 0, notes: $('#closeNotes').value,
+          counts: Object.fromEntries([...document.querySelectorAll('[data-count]')].map((i) => [i.dataset.count, i.value])),
           counted_mobile: $('#countedMobile') ? $('#countedMobile').value : undefined }
       });
       state.shift = null;
@@ -1372,7 +1379,7 @@ async function viewShifts(content) {
         ${rows.length ? `<div class="table-wrap"><table class="data">
           <thead><tr><th>Premises</th><th>Operator</th><th>Opened</th><th>Closed</th>
             <th class="num">Float</th><th class="num">Expected</th><th class="num">Counted</th>
-            <th class="num">Variance</th><th>Status</th></tr></thead>
+            <th class="num">Variance</th><th>Other counts</th><th>Status</th></tr></thead>
           <tbody>${rows.map((s) => {
             const v = s.variance;
             const cls = v == null ? '' : (Math.abs(v) < 0.01 ? 'ok' : (v < 0 ? 'bad' : 'warn'));
@@ -1385,6 +1392,7 @@ async function viewShifts(content) {
               <td class="num">${s.expected_cash == null ? '—' : money(s.expected_cash)}</td>
               <td class="num">${s.counted_cash == null ? '—' : money(s.counted_cash)}</td>
               <td class="num">${v == null ? '—' : `<span class="pill ${cls}">${v > 0 ? '+' : ''}${money(v)}</span>`}</td>
+              <td style="color:var(--text-dim);font-size:12px">${(() => { try { const c = JSON.parse(s.counts_json || '{}'); delete c.USD_CASH; return Object.entries(c).map(([k, v]) => `${esc(k.replace('_', ' '))} ${Number(v).toFixed(2)}`).join('<br>') || '—'; } catch (e) { return '—'; } })()}</td>
               <td><span class="pill ${s.status === 'open' ? 'info' : 'ok'}">${esc(s.status)}</span></td>
             </tr>`;
           }).join('')}</tbody>

@@ -409,6 +409,8 @@ app.post('/api/shift/open', requireRole('operator'), (req, res) => {
   res.json({ shift: db.prepare('SELECT * FROM shifts WHERE id = ?').get(info.lastInsertRowid) });
 });
 
+try { db.exec('ALTER TABLE shifts ADD COLUMN counts_json TEXT'); } catch (e) { /* column exists */ }
+const COUNT_KEYS = ['USD_CASH', 'ZIG_CASH', 'ZAR_CASH', 'CARD_VISA', 'INNBUCKS', 'ECOCASH', 'ONEMONEY'];
 app.post('/api/shift/close', requireRole('operator'), (req, res) => {
   const shift = db.prepare(
     `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
@@ -424,6 +426,15 @@ app.post('/api/shift/close', requireRole('operator'), (req, res) => {
   const mobileVar = mobileCounted === null ? null : money(mobileCounted - mobileExpected);
   const expected = t.expected;
   const variance = money(counted - expected);
+  const rawCounts = (req.body || {}).counts || {};
+  const counts = {};
+  COUNT_KEYS.forEach((k) => {
+    const n = Number(rawCounts[k]);
+    if (rawCounts[k] !== undefined && rawCounts[k] !== '' && isFinite(n) && n >= 0) counts[k] = money(n);
+  });
+  counts.USD_CASH = counted;
+  db.prepare('UPDATE shifts SET counts_json = ? WHERE id = ?').run(JSON.stringify(counts), shift.id);
+  audit(req.user, 'SHIFT_COUNTS', Object.entries(counts).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', '), 0);
 
   db.prepare(
     `UPDATE shifts SET closed_at = ?, counted_cash = ?, expected_cash = ?,
