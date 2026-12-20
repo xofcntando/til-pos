@@ -106,16 +106,19 @@ module.exports = function register(app, ctx) {
     const orders = await tabOrders(tab.id);
     const orderIds = orders.map((o) => o.id);
     const payments = await tabPayments(tab.id, orderIds);
-    const baseTotal = r2(orders.reduce((s, o) => s + Number(o.total || 0) - Number(o.tip || 0), 0));
     const tip = r2(Number(tab.tip) || 0);
+    const storedTotal = r2(Number(tab.total) || 0);
+    const closed = tab.status === 'closed' && storedTotal > 0;
+    const baseTotal = closed ? r2(storedTotal - tip)
+      : r2(orders.reduce((s, o) => s + Number(o.total || 0) - Number(o.tip || 0), 0));
     const paid = r2(payments.reduce((s, p) => s + Number(p.amount || 0), 0));
     return {
       tab: {
         ...tab,
-        subtotal: r2(orders.reduce((s, o) => s + Number(o.subtotal || 0), 0)),
-        service_charge: r2(orders.reduce((s, o) => s + Number(o.service_charge || 0), 0)),
-        tax_amount: r2(orders.reduce((s, o) => s + Number(o.tax_amount || 0), 0)),
-        total: tab.status === 'closed' ? r2(Number(tab.total) || baseTotal + tip) : r2(baseTotal + tip),
+        subtotal: closed ? r2(Number(tab.subtotal) || 0) : r2(orders.reduce((s, o) => s + Number(o.subtotal || 0), 0)),
+        service_charge: closed ? r2(Number(tab.service_charge) || 0) : r2(orders.reduce((s, o) => s + Number(o.service_charge || 0), 0)),
+        tax_amount: closed ? r2(Number(tab.tax_amount) || 0) : r2(orders.reduce((s, o) => s + Number(o.tax_amount || 0), 0)),
+        total: closed ? storedTotal : r2(baseTotal + tip),
         paid
       },
       orders, payments,
@@ -167,6 +170,13 @@ module.exports = function register(app, ctx) {
     if (!prem) return fail(res, 404, 'Premises not found');
     const tableNo = String(b.table_no || '').trim().slice(0, 12);
     if (!tableNo) return fail(res, 400, 'table_no is required');
+    const rawUuid = String(b.client_uuid || '');
+    const clientUuid = /^[A-Za-z0-9_-]{8,64}$/.test(rawUuid) ? rawUuid : null;
+    if (clientUuid) {
+      const dup = await db.prepare('SELECT * FROM table_tabs WHERE premises_id = ? AND client_uuid = ?')
+        .get(pid, clientUuid);
+      if (dup) return res.json({ ...(await tabDetail(dup)), duplicate: true });
+    }
     const guests = Math.max(1, Math.min(99, parseInt(b.guests, 10) || 1));
     const day = bizDate().replace(/-/g, '');
     let n = Number((await db.prepare('SELECT COUNT(*) AS c FROM table_tabs WHERE premises_id = ?').get(pid)).c) + 1;
@@ -175,10 +185,10 @@ module.exports = function register(app, ctx) {
       tabNo = `${prem.code}-T${day}-${String(n++).padStart(3, '0')}`;
     } while (await db.prepare('SELECT 1 FROM table_tabs WHERE tab_no = ?').get(tabNo));
     const info = await db.prepare(
-      `INSERT INTO table_tabs (tab_no, premises_id, table_no, status, guests, note, opened_by, opened_at, created_at)
-       VALUES (?,?,?,'open',?,?,?,?,?)`
+      `INSERT INTO table_tabs (tab_no, premises_id, table_no, status, guests, note, opened_by, opened_at, created_at, client_uuid)
+       VALUES (?,?,?,'open',?,?,?,?,?,?)`
     ).run(tabNo, pid, tableNo, guests, String(b.note || '').slice(0, 200) || null,
-      req.user.id, nowISO(), nowISO());
+      req.user.id, nowISO(), nowISO(), clientUuid);
     const tab = await db.prepare('SELECT * FROM table_tabs WHERE id = ?').get(info.lastInsertRowid);
     await audit(req.user, 'TAB_OPEN', `${tabNo} table ${tableNo} (${guests} guest${guests === 1 ? '' : 's'})`, undefined, pid);
     events.emit('table', { tab_id: tab.id, tab_no: tab.tab_no, table_no: tab.table_no, event: 'open' },
@@ -195,8 +205,16 @@ module.exports = function register(app, ctx) {
   app.post('/api/tables/tabs/:id/orders', requireRole('operator', 'manager', 'admin'), async (req, res) => {
     const tab = await scopedTab(req, res);
     if (!tab) return;
-    if (tab.status !== 'open') return fail(res, 409, 'That tab is already closed');
     const b = req.body || {};
+    const rawUuid = String(b.client_uuid || b.client_id || '');
+    const clientUuid = /^[A-Za-z0-9_-]{8,64}$/.test(rawUuid) ? rawUuid : null;
+    if (clientUuid) {
+      const dup = await db.prepare(
+        'SELECT id FROM orders WHERE tab_id = ? AND (client_uuid = ? OR client_id = ?)'
+      ).get(tab.id, clientUuid, clientUuid);
+      if (dup) return res.json({ ...(await tabDetail(tab)), duplicate: true });
+    }
+    if (tab.status !== 'open') return fail(res, 409, 'That tab is already closed');
     const items = Array.isArray(b.items) ? b.items : [];
     if (!items.length) return fail(res, 400, 'Add at least one item to the tab');
 
@@ -250,12 +268,12 @@ module.exports = function register(app, ctx) {
         `INSERT INTO orders (ref, invoice_token, premises_id, shift_id, operator_id, created_at,
           biz_date, biz_hour, subtotal, discount, total, payment_method, tendered, change_due,
           status, kitchen_status, note, order_type, table_no, tax_amount, service_charge,
-          cost_total, tab_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,0,'tab','new',?,'dine_in',?,?,?,?,?)`
+          cost_total, tab_id, client_uuid, client_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,0,'tab','new',?,'dine_in',?,?,?,?,?,?,?)`
       ).run(ref, invoiceToken, tab.premises_id, shift.id, req.user.id, nowISO(),
         bizDate(), bizHour(), subtotal, discount, total, 'unpaid',
         String(b.note || '').slice(0, 300) || null,
-        tab.table_no, taxAmount, serviceCharge, costTotal, tab.id);
+        tab.table_no, taxAmount, serviceCharge, costTotal, tab.id, clientUuid, clientUuid);
       const orderId = info.lastInsertRowid;
       const insItem = db.prepare(
         `INSERT INTO order_items (order_id, menu_item_id, name, unit_price, qty, line_total)
@@ -290,11 +308,15 @@ module.exports = function register(app, ctx) {
   app.post('/api/tables/tabs/:id/close', requireRole('operator', 'manager', 'admin'), async (req, res) => {
     const tab = await scopedTab(req, res);
     if (!tab) return;
-    if (tab.status !== 'open') return fail(res, 409, 'That tab is already closed');
+    const b = req.body || {};
+    const rawUuid = String(b.client_uuid || b.close_uuid || '');
+    const closeUuid = /^[A-Za-z0-9_-]{8,64}$/.test(rawUuid) ? rawUuid : null;
+    if (tab.status === 'closed') {
+      return res.json({ ...(await tabDetail(tab)), duplicate: true });
+    }
     const orders = await tabOrders(tab.id);
     if (!orders.length) return fail(res, 409, 'This tab has no orders yet');
 
-    const b = req.body || {};
     const tip = money(Math.max(0, Number(b.tip) || 0));
     const baseTotal = r2(orders.reduce((s, o) => s + Number(o.total || 0) - Number(o.tip || 0), 0));
     const due = r2(baseTotal + tip);
@@ -348,8 +370,10 @@ module.exports = function register(app, ctx) {
       for (const o of orders) {
         await db.prepare("UPDATE orders SET status = 'paid' WHERE id = ?").run(o.id);
       }
-      await db.prepare('UPDATE orders SET tip = ?, total = ?, tendered = ?, change_due = ? WHERE id = ?')
-        .run(tip, r2(Number(first.total) + tip), cashPaid, change, first.id);
+      const tenders = payments.filter((p) => Number(p.amount) > 0);
+      const payMethod = tenders.length > 1 ? 'split' : (tenders[0] ? tenders[0].method : 'cash');
+      await db.prepare('UPDATE orders SET tip = ?, total = ?, tendered = ?, change_due = ?, payment_method = ? WHERE id = ?')
+        .run(tip, due, cashPaid, change, payMethod, first.id);
       const insPay = db.prepare(
         `INSERT INTO order_payments (order_id, method, amount, reference, created_at, currency, orig_amount, rate, tab_id)
          VALUES (?,?,?,?,?,?,?,?,?)`
@@ -360,8 +384,8 @@ module.exports = function register(app, ctx) {
       }
       await db.prepare(
         `UPDATE table_tabs SET status = 'closed', closed_at = ?, closed_by = ?, tip = ?, total = ?,
-           paid = ?, closed_order_id = ? WHERE id = ?`
-      ).run(nowISO(), req.user.id, tip, due, paid, first.id, tab.id);
+           paid = ?, closed_order_id = ?, close_uuid = ? WHERE id = ?`
+      ).run(nowISO(), req.user.id, tip, due, paid, first.id, closeUuid, tab.id);
     });
     await tx();
     const closed = await db.prepare('SELECT * FROM table_tabs WHERE id = ?').get(tab.id);
@@ -472,13 +496,23 @@ module.exports = function register(app, ctx) {
     const order = await scopedOrder(req, res);
     if (!order) return;
     const b = req.body || {};
+    const rawUuid = String(b.client_uuid || '');
+    const clientUuid = /^[A-Za-z0-9_-]{8,64}$/.test(rawUuid) ? rawUuid : null;
+    const payload = await receiptPayload(req, order);
+    if (clientUuid) {
+      const dup = await db.prepare(
+        'SELECT * FROM receipt_shares WHERE premises_id = ? AND client_uuid = ?'
+      ).get(order.premises_id, clientUuid);
+      if (dup) {
+        return res.json({ share: dup, notification_id: null, duplicate: true, ...payload });
+      }
+    }
     const channel = ['whatsapp', 'sms', 'email', 'copy', 'link'].includes(b.channel) ? b.channel : 'link';
     const recipient = String(b.recipient || '').trim().slice(0, 120) || null;
-    const payload = await receiptPayload(req, order);
     const info = await db.prepare(
-      `INSERT INTO receipt_shares (premises_id, order_id, channel, recipient, token, created_by, at)
-       VALUES (?,?,?,?,?,?,?)`
-    ).run(order.premises_id, order.id, channel, recipient, order.invoice_token, req.user.id, nowISO());
+      `INSERT INTO receipt_shares (premises_id, order_id, channel, recipient, token, created_by, at, client_uuid)
+       VALUES (?,?,?,?,?,?,?,?)`
+    ).run(order.premises_id, order.id, channel, recipient, order.invoice_token, req.user.id, nowISO(), clientUuid);
     let notificationId = null;
     if (recipient && ['whatsapp', 'sms', 'email'].includes(channel)) {
       const n = await db.prepare(

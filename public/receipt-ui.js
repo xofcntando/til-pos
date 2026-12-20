@@ -9,4 +9,23 @@
   });
   var pr = document.getElementById('rcPrint');
   if (pr) pr.addEventListener('click', function () { window.print(); });
+
+  /* Offline notice: this page is server-rendered, so sharing/opening the
+     public link needs a connection. */
+  function offlineBanner() {
+    var el = document.getElementById('rcOffline');
+    if (navigator.onLine) { if (el) el.style.display = 'none'; return; }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'rcOffline';
+      el.style.cssText = 'margin:0 0 12px;padding:10px 12px;border-radius:11px;background:#9a4a06;color:#fff;font:600 12.5px system-ui,sans-serif;text-align:center';
+      el.textContent = 'You are offline — reconnect to share this receipt or open its public link.';
+      var wrap = document.querySelector('.wrap');
+      if (wrap && wrap.firstChild) wrap.insertBefore(el, wrap.firstChild);
+    }
+    el.style.display = 'block';
+  }
+  window.addEventListener('online', offlineBanner);
+  window.addEventListener('offline', offlineBanner);
+  offlineBanner();
 })();

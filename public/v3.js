@@ -1441,9 +1441,20 @@
 
     const attach = (c) => {
       state.v3.customer = c;
+      if (window.TILOffline) window.TILOffline.rememberCustomer(c);
       closeModal();
       toast(`${c.name} attached \u00b7 ${c.points} pts \u00b7 ${Number(c.balance || 0) >= 0 ? 'credit ' : 'owes '}${cur(Math.abs(Number(c.balance || 0)))}`, 'ok');
       syncCartExtras();
+    };
+    const showFound = (c, cachedOffline) => {
+      const bal = Number(c.balance || 0);
+      $('#tcResult').innerHTML = `
+        <div class="cust-pill">
+          <span class="cp-name">${esc(c.name)}</span>
+          <span class="cp-pts">${c.points} pts \u00b7 ${bal >= 0 ? 'credit ' + cur(bal) : 'owes ' + cur(-bal)}</span>
+          <button class="btn btn-primary btn-sm" id="tcAttach">Attach</button>
+        </div>${cachedOffline ? '<div class="tile-hint" style="margin-top:6px">Cached customer — balances sync after reconnect.</div>' : ''}`;
+      $('#tcAttach').addEventListener('click', () => attach(c));
     };
 
     $('#tcFind').addEventListener('click', async () => {
@@ -1456,18 +1467,23 @@
           $('#tcNewPhone').value = phone;
           return;
         }
-        const bal = Number(c.balance || 0);
-        $('#tcResult').innerHTML = `
-          <div class="cust-pill">
-            <span class="cp-name">${esc(c.name)}</span>
-            <span class="cp-pts">${c.points} pts \u00b7 ${bal >= 0 ? 'credit ' + cur(bal) : 'owes ' + cur(-bal)}</span>
-            <button class="btn btn-primary btn-sm" id="tcAttach">Attach</button>
-          </div>`;
-        $('#tcAttach').addEventListener('click', () => attach(c));
-      } catch (e) { toast(e.message, 'bad'); }
+        if (window.TILOffline) window.TILOffline.rememberCustomer(c);
+        showFound(c, false);
+      } catch (e) {
+        if (window.TILOffline && window.TILOffline.isNetworkError(e)) {
+          const c = window.TILOffline.findCustomerByPhone(phone, state.premises && state.premises.id);
+          if (c) return showFound(c, true);
+          $('#tcResult').innerHTML = '<div class="tile-hint">Offline — no cached customer with that number. Connect once to look them up.</div>';
+          return;
+        }
+        toast(e.message, 'bad');
+      }
     });
 
     $('#tcCreate').addEventListener('click', async () => {
+      if (window.TILOffline && window.TILOffline.isOffline()) {
+        return toast('Creating a new customer needs a connection. Cached customers can still be attached offline.', 'warn', 4500);
+      }
       try {
         const r = await api('/api/customers', {
           method: 'POST',
@@ -1790,14 +1806,29 @@
       // No connection: keep trading. The sale is queued on this device and synced later.
       if (window.TILOffline && payload.client_id && window.TILOffline.isNetworkError(e)) {
         try {
+          const cust = v.customer || null;
+          const acctPaid = payload.payments.filter((p) => p.method === 'account').reduce((a, p) => a + (Number(p.amount) || 0), 0);
+          const creditPaid = payload.payments.filter((p) => p.method === 'credit').reduce((a, p) => a + (Number(p.amount) || 0), 0);
+          const earned = cust ? Math.floor(t.total * (Number((state.premises || {}).loyalty_rate) || 0)) : 0;
+          const redeemed = t.loyaltyRedeem || 0;
           const snap = {
-            totals: t,
+            totals: { ...t, tip: 0 },
             method: payload.payments.length > 1 ? 'split' : (payload.payments[0] ? payload.payments[0].method : 'cash'),
             total: t.total,
             items: Array.from(state.cart.values()).map((l) => ({
               name: l.item.name, qty: l.qty, unit_price: l.item.price, line_total: r2(l.item.price * l.qty)
-            }))
+            })),
+            customer: cust,
+            loyaltyEarned: earned,
+            loyaltyRedeemed: redeemed,
+            accountPoints: cust ? Math.max(0, Number(cust.points || 0) - redeemed + earned) : null,
+            accountBalance: cust ? r2(Number(cust.balance || 0) - acctPaid - creditPaid) : null
           };
+          if (cust && window.TILOffline) {
+            window.TILOffline.rememberCustomer({
+              ...cust, points: snap.accountPoints, balance: snap.accountBalance
+            });
+          }
           const local = await window.TILOffline.queueSale(payload, snap);
           resetAfterSale();
           toast('No connection - sale saved on this till and will sync automatically', 'warn', 5000);
@@ -1842,7 +1873,7 @@
         <span class="pill">${esc(String(o.order_type).replace(/_/g, ' '))}</span>
         ${o.table_no ? `<span class="pill">Table ${esc(o.table_no)}</span>` : ''}
         ${o.promo_code ? `<span class="pill ok">${esc(o.promo_code)}</span>` : ''}
-        ${res.offline ? '<span class="pill warn">Saved offline \u00b7 syncs automatically</span>' : ''}
+        ${res.offline ? '<span class="pill warn">Pending sync \u00b7 saved on this till</span>' : ''}
         ${res.loyalty && res.loyalty.earned ? `<span class="pill warn">+${res.loyalty.earned} pts</span>` : ''}
         ${res.loyalty && res.loyalty.redeemed ? `<span class="pill ok">\u2212${res.loyalty.redeemed} pts</span>` : ''}
       </div>
@@ -1850,6 +1881,7 @@
         <div><span>Points balance</span><b>${acc.points} pts</b></div>
         <div><span>${Number(acc.balance) >= 0 ? 'Store credit' : 'Account owed'}</span><b>${cur(Math.abs(Number(acc.balance || 0)))}</b></div>
       </div>` : ''}
+      ${res.offline ? `<div class="tile-hint" style="margin-top:12px">This receipt is stored on this device. The server receipt number, QR code and digital share link become available after sync.</div>` : ''}
 
       <div style="margin-top:18px;border-top:1px dashed var(--line);padding-top:14px">
         ${res.items.map((i) => `
@@ -1863,6 +1895,8 @@
           <span>Service charge</span><span class="mono">${cur(o.service_charge)}</span></div>` : ''}
         ${o.delivery_fee > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0">
           <span>Delivery</span><span class="mono">${cur(o.delivery_fee)}</span></div>` : ''}
+        ${Number(o.tip || 0) > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0">
+          <span>Tip</span><span class="mono">${cur(o.tip)}</span></div>` : ''}
         ${o.tax_amount > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0;color:var(--text-faint)">
           <span>${p.tax_inclusive ? 'Tax included' : 'Tax'} (${Number(p.tax_rate) || 0}%)</span>
           <span class="mono">${cur(o.tax_amount)}</span></div>` : ''}
@@ -1920,9 +1954,21 @@
         return sharePayload;
       };
       const logShare = async (channel) => {
-        if (!o.id) return null;
-        try { return await api(`/api/orders/${o.id}/receipt/share`, { method: 'POST', body: { channel } }); }
-        catch (e) { return null; }
+        if (!o.id) {
+          if (window.TILOffline) {
+            await window.TILOffline.queueReceiptShare({ order_client_id: o.client_id, channel });
+            toast('Receipt share queued — will send when online', 'warn', 3200);
+          }
+          return null;
+        }
+        try { return await api(`/api/orders/${o.id}/receipt/share`, { method: 'POST', body: { channel, client_uuid: window.TILOffline ? window.TILOffline.newId() : undefined } }); }
+        catch (e) {
+          if (window.TILOffline && window.TILOffline.isNetworkError(e)) {
+            await window.TILOffline.queueReceiptShare({ order_id: o.id, channel });
+            toast('Receipt share queued — will send when online', 'warn', 3200);
+          }
+          return null;
+        }
       };
       loadShare().then((pl) => {
         const qrHost = $('#receiptQr');

@@ -130,18 +130,27 @@ module.exports = function register(app, ctx) {
     /* Offline-first till: a sale rung with no signal carries a client-made id
        and its real timestamp. Replaying the same id never creates a second
        sale, so a flaky connection cannot double-charge or double-count. */
-    const clientId = /^[A-Za-z0-9_-]{8,64}$/.test(String(b.client_id || '')) ? String(b.client_id) : null;
+    const rawClient = String(b.client_id || b.client_uuid || '');
+    const clientId = /^[A-Za-z0-9_-]{8,64}$/.test(rawClient) ? rawClient : null;
     if (clientId) {
-      const dup = await db.prepare('SELECT * FROM orders WHERE premises_id = ? AND client_id = ?')
-        .get(req.user.premises_id, clientId);
+      const dup = await db.prepare('SELECT * FROM orders WHERE premises_id = ? AND (client_id = ? OR client_uuid = ?)')
+        .get(req.user.premises_id, clientId, clientId);
       if (dup) {
+        const dupCust = dup.customer_id
+          ? await db.prepare('SELECT id, name, phone, points, balance, credit_limit, spend, visits FROM customers WHERE id = ?').get(dup.customer_id)
+          : null;
         return res.json({
           order: dup,
           items: await db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(dup.id),
           payments: await db.prepare('SELECT * FROM order_payments WHERE order_id = ?').all(dup.id),
           change_due: dup.change_due,
           invoice_url: `/invoice/${dup.invoice_token}`,
-          loyalty: null,
+          receipt_url: `/r/${dup.invoice_token}`,
+          loyalty: dup.customer_id ? { earned: Number(dup.loyalty_earned) || 0, redeemed: Number(dup.loyalty_redeemed) || 0 } : null,
+          account: dupCust ? {
+            customer_id: dupCust.id, name: dupCust.name, phone: dupCust.phone,
+            points: dupCust.points, balance: dupCust.balance, credit_limit: dupCust.credit_limit
+          } : null,
           duplicate: true
         });
       }
@@ -278,6 +287,10 @@ module.exports = function register(app, ctx) {
       }
     }
 
+    /* v8: optional tip on a till sale (also used by queued offline sales). */
+    const tip = money(Math.max(0, Number(b.tip) || 0));
+    if (tip > 0) total = money(total + tip);
+
     /* ------------------------------ payments ------------------------- */
     let payments;
     if (Array.isArray(b.payments) && b.payments.length) {
@@ -352,8 +365,8 @@ module.exports = function register(app, ctx) {
           biz_date, biz_hour, subtotal, discount, total, payment_method, tendered, change_due,
           status, kitchen_status, note, order_type, table_no, customer_id, tax_amount,
           service_charge, delivery_fee, rider, promo_code, loyalty_earned, loyalty_redeemed,
-          cost_total, client_id, offline_at, synced_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'paid','new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          cost_total, tip, client_uuid, client_id, offline_at, synced_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'paid','new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       ).run(ref, invoiceToken, req.user.premises_id, shift.id, req.user.id,
         offlineAt || nowISO(),
         saleBizDate, bizHour(saleDate), subtotal, discount, total, method, paid, change,
@@ -365,7 +378,7 @@ module.exports = function register(app, ctx) {
         String(b.rider || '').slice(0, 60) || null,
         promo ? promo.code : null,
         loyaltyEarned, loyaltyRedeemed, costTotal,
-        clientId, offlineAt, offlineAt ? nowISO() : null);
+        tip, clientId, clientId, offlineAt, offlineAt ? nowISO() : null);
 
       const orderId = info.lastInsertRowid;
 
