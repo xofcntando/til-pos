@@ -410,16 +410,28 @@ app.get('/api/shift/current', requireRole('operator'), async (req, res) => {
 });
 
 app.post('/api/shift/open', requireRole('operator'), async (req, res) => {
+  const b = req.body || {};
+  const rawUuid = String(b.client_uuid || '');
+  const clientUuid = /^[A-Za-z0-9_-]{8,64}$/.test(rawUuid) ? rawUuid : null;
+  if (clientUuid) {
+    const byUuid = await db.prepare(
+      'SELECT * FROM shifts WHERE premises_id = ? AND client_uuid = ?'
+    ).get(req.user.premises_id, clientUuid);
+    if (byUuid) return res.json({ shift: byUuid, duplicate: true });
+  }
   const existing = await db.prepare(
-    `SELECT id FROM shifts WHERE operator_id = ? AND status = 'open'`
+    `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
   ).get(req.user.id);
-  if (existing) return fail(res, 409, 'A shift is already open');
+  if (existing) {
+    if (clientUuid && existing.client_uuid === clientUuid) return res.json({ shift: existing, duplicate: true });
+    return fail(res, 409, 'A shift is already open');
+  }
 
-  const float = money(Math.max(0, Number((req.body || {}).opening_float) || 0));
+  const float = money(Math.max(0, Number(b.opening_float) || 0));
   const info = await db.prepare(
-    `INSERT INTO shifts (premises_id, operator_id, opened_at, biz_date, opening_float, status)
-     VALUES (?,?,?,?,?,'open')`
-  ).run(req.user.premises_id, req.user.id, nowISO(), bizDate(), float);
+    `INSERT INTO shifts (premises_id, operator_id, opened_at, biz_date, opening_float, status, client_uuid)
+     VALUES (?,?,?,?,?,'open',?)`
+  ).run(req.user.premises_id, req.user.id, nowISO(), bizDate(), float, clientUuid);
 
   await audit(req.user, 'SHIFT_OPEN', `float ${float.toFixed(2)}`, float);
   res.json({ shift: await db.prepare('SELECT * FROM shifts WHERE id = ?').get(info.lastInsertRowid) });
@@ -688,6 +700,9 @@ app.patch('/api/kitchen/orders/:id', requireRole('kitchen', 'manager', 'admin'),
     return fail(res, 403, 'This order belongs to another premises');
   }
 
+  if (order.kitchen_status === status) {
+    return res.json({ ok: true, status, duplicate: true });
+  }
   await db.prepare('UPDATE orders SET kitchen_status = ? WHERE id = ?').run(status, id);
   await audit(req.user, 'KITCHEN_STATUS', `${order.ref} -> ${status}`, undefined, order.premises_id);
   liveHub.emit('kitchen', {
