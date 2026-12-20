@@ -37,7 +37,8 @@ const TABLES_WITH_ID = new Set([
   'promotions', 'cash_movements', 'time_clock', 'api_keys', 'webhooks', 'cash_ups',
   'expenses', 'turnover_targets', 'suppliers', 'purchase_orders', 'purchase_order_lines',
   'recipes', 'recipe_lines', 'stock_counts', 'stock_count_lines', 'price_rules',
-  'devices', 'risk_events', 'notifications', 'audit_seals', 'forecast_cache'
+  'devices', 'risk_events', 'notifications', 'audit_seals', 'forecast_cache',
+  'customer_ledger', 'table_tabs', 'receipt_shares', 'offline_sync_log'
 ]);
 
 function makePool() {

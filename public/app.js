@@ -31,12 +31,38 @@ function toast(msg, kind = 'info', ms = 3200) {
 }
 
 async function api(path, opts = {}) {
+  const method = String((opts && opts.method) || 'GET').toUpperCase();
   const cfg = { credentials: 'same-origin', headers: {}, ...opts };
   if (cfg.body && typeof cfg.body !== 'string') {
     cfg.headers['Content-Type'] = 'application/json';
     cfg.body = JSON.stringify(cfg.body);
   }
-  const res = await fetch(path, cfg);
+  const off = window.TILOffline;
+  if (method !== 'GET' && off && off.isBrowserOffline()) {
+    const err = new Error('You are offline — changes are disabled until you reconnect');
+    err.status = 0; err.network = true;
+    throw err;
+  }
+  let res;
+  try {
+    res = await fetch(path, cfg);
+  } catch (e) {
+    if (off) {
+      if (method === 'GET') {
+        const cached = off.cachedGet(path);
+        if (cached !== null) { off.noteOffline(); return cached; }
+      }
+      off.noteOffline();
+    }
+    const err = new Error('No connection — ' + (method === 'GET' ? 'no cached copy available yet' : 'changes are disabled until you reconnect'));
+    err.status = 0; err.network = true;
+    throw err;
+  }
+  const fromSwCache = res.headers.get('X-TIL-Offline') === '1';
+  if (off) {
+    if (fromSwCache) off.noteOffline();
+    else if (navigator.onLine) off.noteOnline();
+  }
   let data = null;
   const text = await res.text();
   try { data = text ? JSON.parse(text) : null; } catch (e) { data = { raw: text }; }
@@ -45,6 +71,12 @@ async function api(path, opts = {}) {
     err.status = res.status;
     err.data = data;
     throw err;
+  }
+  if (method === 'GET' && off && !fromSwCache) {
+    off.cacheGet(path, data);
+    if (path === '/api/me' && data && data.user) off.saveSession(data);
+    if (path.startsWith('/api/customers') && Array.isArray(data)) off.rememberCustomers(data);
+    else if (path.startsWith('/api/customers/lookup') && data && data.id) off.rememberCustomer(data);
   }
   return data;
 }
@@ -192,7 +224,11 @@ async function initLogin() {
       btn.addEventListener('click', () => selectPremises(Number(btn.dataset.id)));
     });
   } catch (e) {
-    grid.innerHTML = `<div class="empty-state">Could not load premises: ${esc(e.message)}</div>`;
+    const off = window.TILOffline && window.TILOffline.isNetworkError(e);
+    grid.innerHTML = off
+      ? `<div class="empty-state"><div class="es-title">You are offline</div>
+         No cached session on this device. Reconnect to sign in — a device that is already signed in can reopen the till offline.</div>`
+      : `<div class="empty-state">Could not load premises: ${esc(e.message)}</div>`;
   }
 }
 
@@ -434,10 +470,18 @@ function installSecretEntry() {
 
 async function enterTill() {
   show('till');
-  const me = await api('/api/me');
+  let me;
+  try {
+    me = await api('/api/me');
+  } catch (e) {
+    const s = window.TILOffline && window.TILOffline.isNetworkError(e) && window.TILOffline.getSession();
+    if (s && s.user) me = { user: s.user, premises: s.premises, shift: s.shift };
+    else throw e;
+  }
   state.user = me.user;
   state.premises = me.premises;
   state.shift = me.shift;
+  if (window.TILOffline) window.TILOffline.saveSession(me);
 
   $('#tillPremisesName').textContent = me.premises ? me.premises.name : '—';
   $('#tillPremisesCode').textContent = me.premises ? me.premises.code : '—';
@@ -445,7 +489,14 @@ async function enterTill() {
   $('#tillUserRole').textContent = me.user.role;
   $('#tillAvatar').textContent = initials(me.user.full_name);
 
-  state.menu = await api('/api/menu');
+  try {
+    state.menu = await api('/api/menu');
+  } catch (e) {
+    const cached = window.TILOffline && window.TILOffline.isNetworkError(e) && window.TILOffline.cachedGet('/api/menu');
+    if (cached) state.menu = cached;
+    else if (window.TILOffline && window.TILOffline.isNetworkError(e) && state.menu.length) { /* keep in-memory menu */ }
+    else throw e;
+  }
   state.cart.clear();
   state.discount = 0;
   state.activeCat = 'All';
@@ -593,16 +644,40 @@ function openShiftModal() {
       <button class="btn btn-primary" id="openShiftGo">Open shift</button>`
   });
   $('#openShiftGo').addEventListener('click', async () => {
+    const float = Number($('#floatInput').value) || 0;
+    const openOffline = async () => {
+      const clientUuid = window.TILOffline ? window.TILOffline.newId() : null;
+      const localShift = {
+        id: null, local: true, client_uuid: clientUuid,
+        premises_id: state.premises ? state.premises.id : null,
+        operator_id: state.user ? state.user.id : null,
+        opened_at: new Date().toISOString(), biz_date: new Date().toISOString().slice(0, 10),
+        opening_float: float, status: 'open', offline: true
+      };
+      if (window.TILOffline) {
+        await window.TILOffline.queueShiftOpen({ opening_float: float, client_uuid: clientUuid });
+        window.TILOffline.updateCachedShift(localShift);
+      }
+      state.shift = localShift;
+      closeModal();
+      renderCart();
+      toast('Shift opened offline — will sync when online', 'warn', 4500);
+    };
+    if (window.TILOffline && window.TILOffline.isOffline()) return openOffline();
     try {
       const res = await api('/api/shift/open', {
         method: 'POST',
-        body: { opening_float: Number($('#floatInput').value) || 0 }
+        body: { opening_float: float, client_uuid: window.TILOffline ? window.TILOffline.newId() : undefined }
       });
       state.shift = res.shift;
+      if (window.TILOffline) window.TILOffline.updateCachedShift(res.shift);
       closeModal();
       renderCart();
       toast('Shift opened. Good selling.', 'ok');
-    } catch (e) { toast(e.message, 'bad'); }
+    } catch (e) {
+      if (window.TILOffline && window.TILOffline.isNetworkError(e)) return openOffline();
+      toast(e.message, 'bad');
+    }
   });
 }
 
@@ -1007,9 +1082,17 @@ function openAccountModal() {
 
 async function enterKitchen() {
   show('kitchen');
-  const me = await api('/api/me');
+  let me;
+  try {
+    me = await api('/api/me');
+  } catch (e) {
+    const s = window.TILOffline && window.TILOffline.isNetworkError(e) && window.TILOffline.getSession();
+    if (s && s.user) me = { user: s.user, premises: s.premises, shift: s.shift };
+    else throw e;
+  }
   state.user = me.user;
   state.premises = me.premises;
+  if (window.TILOffline) window.TILOffline.saveSession(me);
 
   $('#kPremisesName').textContent = me.premises ? me.premises.name : '—';
   $('#kPremisesCode').textContent = me.premises ? me.premises.code : '—';
@@ -1024,15 +1107,26 @@ async function enterKitchen() {
 }
 
 async function loadKitchen() {
+  const pid = state.premises ? state.premises.id : null;
   try {
     const rows = await api('/api/kitchen/orders');
     state.kitchenRows = rows;
+    if (window.TILOffline && !window.TILOffline.isOffline()) window.TILOffline.cacheKitchen(pid, rows);
     renderKitchen(rows);
   } catch (e) {
     if (e.status === 401 || e.status === 403) {
       clearInterval(state.kitchenTimer);
       toast('Session expired — please sign in again', 'warn', 5000);
       setTimeout(() => logout(), 900);
+    } else if (window.TILOffline && window.TILOffline.isNetworkError(e)) {
+      const c = window.TILOffline.cachedKitchen(pid);
+      if (c && Array.isArray(c.rows)) {
+        state.kitchenRows = c.rows;
+        renderKitchen(c.rows);
+      } else {
+        renderKitchen([]);
+        toast('Offline — no cached kitchen tickets yet', 'warn', 4000);
+      }
     }
   }
 }
@@ -1064,6 +1158,7 @@ function renderKitchen(rows) {
           <span class="kt-ref">${esc(r.ref)}</span>
           <span class="kt-time">${new Date(r.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · ${mins}m</span>
         </div>
+        ${r.table_no ? `<div class="kt-table">Table ${esc(r.table_no)}${r.tab_id ? ' · tab' : ''}</div>` : ''}
         <div class="kt-items">
           ${r.items.map((i) => `<div class="kt-item"><span class="kt-qty">${i.qty}×</span><span>${esc(i.name)}</span></div>`).join('')}
         </div>
@@ -1077,13 +1172,20 @@ function renderKitchen(rows) {
 
   $$('[data-bump]').forEach((b) => b.addEventListener('click', async () => {
     b.disabled = true;
+    const id = Number(b.dataset.bump);
+    const to = b.dataset.to;
+    const optimistic = async () => {
+      if (window.TILOffline) await window.TILOffline.queueKitchenBump(id, to);
+      state.kitchenRows = (state.kitchenRows || []).map((r) => Number(r.id) === id ? { ...r, kitchen_status: to } : r);
+      renderKitchen(state.kitchenRows);
+      toast('Kitchen update queued — syncs when online', 'warn', 3200);
+    };
+    if (window.TILOffline && window.TILOffline.isOffline()) return optimistic();
     try {
-      await api(`/api/kitchen/orders/${b.dataset.bump}`, {
-        method: 'PATCH',
-        body: { status: b.dataset.to }
-      });
+      await api(`/api/kitchen/orders/${id}`, { method: 'PATCH', body: { status: to } });
       await loadKitchen();
     } catch (e) {
+      if (window.TILOffline && window.TILOffline.isNetworkError(e)) return optimistic();
       toast(e.message, 'bad');
       b.disabled = false;
     }
@@ -1094,9 +1196,17 @@ function renderKitchen(rows) {
 
 async function enterBackoffice() {
   show('backoffice');
-  const me = await api('/api/me');
+  let me;
+  try {
+    me = await api('/api/me');
+  } catch (e) {
+    const s = window.TILOffline && window.TILOffline.isNetworkError(e) && window.TILOffline.getSession();
+    if (s && s.user) me = { user: s.user, premises: s.premises, shift: s.shift };
+    else throw e;
+  }
   state.user = me.user;
   state.premises = me.premises;
+  if (window.TILOffline) window.TILOffline.saveSession(me);
 
   $('#boUserName').textContent = me.user.full_name;
   $('#boUserRole').textContent = me.user.role;
@@ -1923,6 +2033,9 @@ async function viewAudit(content) {
 
 async function logout() {
   try { await api('/api/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
+  if (window.TILOffline) {
+    try { window.TILOffline.clearSessionCache(); } catch (e) { /* ignore */ }
+  }
   try { if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('clear-data'); } catch (e) { /* ignore */ }
   state.user = null;
   state.cart.clear();
@@ -1936,6 +2049,19 @@ async function logout() {
   closeModal();
   await initLogin();
 }
+
+window.addEventListener('til-synced', () => {
+  try {
+    if (state.user && state.user.role === 'kitchen') {
+      const k = document.getElementById('kitchen');
+      if (k && !k.classList.contains('hidden')) loadKitchen();
+    }
+    if (state.user && state.user.role === 'operator' && window.TILOffline) {
+      const s = window.TILOffline.getSession();
+      if (s && s.shift && !s.shift.local && state.shift && state.shift.local) state.shift = s.shift;
+    }
+  } catch (e) { /* ignore */ }
+});
 
 async function boot() {
   buildKeypad();
@@ -1995,7 +2121,19 @@ async function boot() {
       await initLogin();
     }
   } catch (e) {
-    await initLogin();
+    const off = window.TILOffline;
+    const cached = off && off.isNetworkError(e) && off.getSession();
+    if (cached && cached.user) {
+      state.user = cached.user;
+      applyTheme(cached.user.theme || 'midnight');
+      try {
+        if (cached.user.role === 'operator') await enterTill();
+        else if (cached.user.role === 'kitchen') await enterKitchen();
+        else await enterBackoffice();
+      } catch (e2) { await initLogin(); }
+    } else {
+      await initLogin();
+    }
   }
 
   const bootEl = $('#boot');

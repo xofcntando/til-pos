@@ -410,16 +410,28 @@ app.get('/api/shift/current', requireRole('operator'), async (req, res) => {
 });
 
 app.post('/api/shift/open', requireRole('operator'), async (req, res) => {
+  const b = req.body || {};
+  const rawUuid = String(b.client_uuid || '');
+  const clientUuid = /^[A-Za-z0-9_-]{8,64}$/.test(rawUuid) ? rawUuid : null;
+  if (clientUuid) {
+    const byUuid = await db.prepare(
+      'SELECT * FROM shifts WHERE premises_id = ? AND client_uuid = ?'
+    ).get(req.user.premises_id, clientUuid);
+    if (byUuid) return res.json({ shift: byUuid, duplicate: true });
+  }
   const existing = await db.prepare(
-    `SELECT id FROM shifts WHERE operator_id = ? AND status = 'open'`
+    `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
   ).get(req.user.id);
-  if (existing) return fail(res, 409, 'A shift is already open');
+  if (existing) {
+    if (clientUuid && existing.client_uuid === clientUuid) return res.json({ shift: existing, duplicate: true });
+    return fail(res, 409, 'A shift is already open');
+  }
 
-  const float = money(Math.max(0, Number((req.body || {}).opening_float) || 0));
+  const float = money(Math.max(0, Number(b.opening_float) || 0));
   const info = await db.prepare(
-    `INSERT INTO shifts (premises_id, operator_id, opened_at, biz_date, opening_float, status)
-     VALUES (?,?,?,?,?,'open')`
-  ).run(req.user.premises_id, req.user.id, nowISO(), bizDate(), float);
+    `INSERT INTO shifts (premises_id, operator_id, opened_at, biz_date, opening_float, status, client_uuid)
+     VALUES (?,?,?,?,?,'open',?)`
+  ).run(req.user.premises_id, req.user.id, nowISO(), bizDate(), float, clientUuid);
 
   await audit(req.user, 'SHIFT_OPEN', `float ${float.toFixed(2)}`, float);
   res.json({ shift: await db.prepare('SELECT * FROM shifts WHERE id = ?').get(info.lastInsertRowid) });
@@ -663,11 +675,12 @@ app.get('/api/kitchen/orders', requireRole('kitchen', 'manager', 'admin'), async
 
   const rows = await db.prepare(
     `SELECT o.id, o.ref, o.created_at, o.total, o.kitchen_status, o.note,
+            o.table_no, o.tab_id, o.order_type,
             p.name AS premises, u.full_name AS operator
      FROM orders o
      JOIN premises p ON p.id = o.premises_id
      JOIN users u ON u.id = o.operator_id
-     WHERE o.premises_id = ? AND o.biz_date = ? AND o.status = 'paid'
+     WHERE o.premises_id = ? AND o.biz_date = ? AND o.status IN ('paid','tab')
        AND o.kitchen_status != 'served'
      ORDER BY o.id ASC LIMIT 100`
   ).all(pid, bizDate());
@@ -687,6 +700,9 @@ app.patch('/api/kitchen/orders/:id', requireRole('kitchen', 'manager', 'admin'),
     return fail(res, 403, 'This order belongs to another premises');
   }
 
+  if (order.kitchen_status === status) {
+    return res.json({ ok: true, status, duplicate: true });
+  }
   await db.prepare('UPDATE orders SET kitchen_status = ? WHERE id = ?').run(status, id);
   await audit(req.user, 'KITCHEN_STATUS', `${order.ref} -> ${status}`, undefined, order.premises_id);
   liveHub.emit('kitchen', {
@@ -1306,6 +1322,19 @@ app.get('/api/invoice/:token', async (req, res) => {
 });
 
 const invoiceView = require('./invoice');
+const receiptView = require('./receipt');
+
+app.get('/r/:token', async (req, res) => {
+  const data = await loadInvoice(req.params.token);
+  if (!data) return res.status(404).send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:40px"><h1>404</h1><p>Receipt not found.</p></body>');
+  const base = `${req.get('x-forwarded-proto') || req.protocol}://${req.get('x-forwarded-host') || req.get('host')}`;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(receiptView.render(data, {
+    token: req.params.token,
+    url: `${base}/r/${encodeURIComponent(req.params.token)}`,
+    invoiceUrl: `${base}/invoice/${encodeURIComponent(req.params.token)}`
+  }));
+});
 
 app.get('/invoice/:token', async (req, res) => {
   const data = await loadInvoice(req.params.token);
@@ -1355,6 +1384,13 @@ require('./api5')(app, {
 require('./api6')(app, {
   db, requireAuth, requireRole, requireBackOffice, requireAdmin,
   scopeOf, audit, fail, money, bizDate, nowISO, TZ,
+  events: liveHub
+});
+
+/* v8: customer accounts, table tabs / split bills, digital receipts. */
+require('./api8')(app, {
+  db, requireAuth, requireRole, requireBackOffice, requireAdmin,
+  scopeOf, audit, fail, money, uid, bizDate, bizHour, nowISO, TZ,
   events: liveHub
 });
 

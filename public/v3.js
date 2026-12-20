@@ -1348,6 +1348,7 @@
     state.v3.orderType = types[0] || 'takeaway';
     state.v3.table = '';
     state.v3.customer = null;
+    state.v3.redeemPoints = 0;
     state.v3.promo = null;
 
     const ctx = document.createElement('div');
@@ -1440,9 +1441,20 @@
 
     const attach = (c) => {
       state.v3.customer = c;
+      if (window.TILOffline) window.TILOffline.rememberCustomer(c);
       closeModal();
-      toast(`${c.name} attached \u00b7 ${c.points} points`, 'ok');
+      toast(`${c.name} attached \u00b7 ${c.points} pts \u00b7 ${Number(c.balance || 0) >= 0 ? 'credit ' : 'owes '}${cur(Math.abs(Number(c.balance || 0)))}`, 'ok');
       syncCartExtras();
+    };
+    const showFound = (c, cachedOffline) => {
+      const bal = Number(c.balance || 0);
+      $('#tcResult').innerHTML = `
+        <div class="cust-pill">
+          <span class="cp-name">${esc(c.name)}</span>
+          <span class="cp-pts">${c.points} pts \u00b7 ${bal >= 0 ? 'credit ' + cur(bal) : 'owes ' + cur(-bal)}</span>
+          <button class="btn btn-primary btn-sm" id="tcAttach">Attach</button>
+        </div>${cachedOffline ? '<div class="tile-hint" style="margin-top:6px">Cached customer — balances sync after reconnect.</div>' : ''}`;
+      $('#tcAttach').addEventListener('click', () => attach(c));
     };
 
     $('#tcFind').addEventListener('click', async () => {
@@ -1455,17 +1467,23 @@
           $('#tcNewPhone').value = phone;
           return;
         }
-        $('#tcResult').innerHTML = `
-          <div class="cust-pill">
-            <span class="cp-name">${esc(c.name)}</span>
-            <span class="cp-pts">${c.points} pts \u00b7 ${cur(c.spend)}</span>
-            <button class="btn btn-primary btn-sm" id="tcAttach">Attach</button>
-          </div>`;
-        $('#tcAttach').addEventListener('click', () => attach(c));
-      } catch (e) { toast(e.message, 'bad'); }
+        if (window.TILOffline) window.TILOffline.rememberCustomer(c);
+        showFound(c, false);
+      } catch (e) {
+        if (window.TILOffline && window.TILOffline.isNetworkError(e)) {
+          const c = window.TILOffline.findCustomerByPhone(phone, state.premises && state.premises.id);
+          if (c) return showFound(c, true);
+          $('#tcResult').innerHTML = '<div class="tile-hint">Offline — no cached customer with that number. Connect once to look them up.</div>';
+          return;
+        }
+        toast(e.message, 'bad');
+      }
     });
 
     $('#tcCreate').addEventListener('click', async () => {
+      if (window.TILOffline && window.TILOffline.isOffline()) {
+        return toast('Creating a new customer needs a connection. Cached customers can still be attached offline.', 'warn', 4500);
+      }
       try {
         const r = await api('/api/customers', {
           method: 'POST',
@@ -1496,11 +1514,19 @@
     const tax = incl
       ? (taxRate ? r2(taxable * taxRate / (100 + taxRate)) : 0)
       : r2(taxable * taxRate / 100);
-    const total = incl ? taxable : r2(taxable + tax);
+    let total = incl ? taxable : r2(taxable + tax);
+
+    /* v8 loyalty redemption: 100 points = 1.00 off the sale. */
+    let loyaltyRedeem = 0;
+    if (v.customer && Number(v.redeemPoints) > 0) {
+      const want = Math.max(0, Math.floor(Number(v.redeemPoints) || 0));
+      loyaltyRedeem = Math.min(want, Number(v.customer.points) || 0, Math.floor(total * 100));
+      if (loyaltyRedeem > 0) total = r2(total - loyaltyRedeem / 100);
+    }
 
     return {
       subtotal: base.subtotal, discount, service, tax, total,
-      taxInclusive: incl, taxRate
+      taxInclusive: incl, taxRate, loyaltyRedeem
     };
   };
 
@@ -1526,14 +1552,28 @@
 
     const slot = document.getElementById('custSlot');
     if (slot) {
+      const bal = Number((v.customer || {}).balance || 0);
       slot.innerHTML = v.customer ? `
         <div class="cust-pill">
           <span class="cp-name">${esc(v.customer.name)}</span>
-          <span class="cp-pts">${v.customer.points} pts</span>
+          <span class="cp-pts">${v.customer.points} pts \u00b7 ${bal >= 0 ? 'credit ' + cur(bal) : 'owes ' + cur(-bal)}</span>
           <button id="custClear" title="Remove">\u00d7</button>
+        </div>
+        <div class="v8-redeem-row">
+          <label>Redeem points (max ${v.customer.points})</label>
+          <input class="input" id="custRedeem" type="number" min="0" max="${v.customer.points}" step="1" value="${Number(v.redeemPoints) || 0}" />
+          <span class="v8-redeem-val" id="custRedeemVal">${t.loyaltyRedeem > 0 ? `\u2212${cur(t.loyaltyRedeem / 100)}` : ''}</span>
         </div>` : '';
       const cb = document.getElementById('custClear');
-      if (cb) cb.addEventListener('click', () => { state.v3.customer = null; syncCartExtras(); });
+      if (cb) cb.addEventListener('click', () => { state.v3.customer = null; state.v3.redeemPoints = 0; syncCartExtras(); });
+      const ri = document.getElementById('custRedeem');
+      if (ri) ri.addEventListener('input', () => {
+        v.redeemPoints = Math.max(0, Math.floor(Number(ri.value) || 0));
+        const tt = cartTotals();
+        const st = document.getElementById('sumTotal'); if (st) st.textContent = cur(tt.total);
+        const rv = document.getElementById('custRedeemVal');
+        if (rv) rv.textContent = tt.loyaltyRedeem > 0 ? '\u2212' + cur(tt.loyaltyRedeem / 100) : '';
+      });
     }
 
     const pslot = document.getElementById('promoSlot');
@@ -1647,7 +1687,7 @@
     wrap.innerHTML = fxLine + state.v3.payments.map((p, i) => `
       <div class="split-row">
         <select data-pm="${i}">
-          ${['cash', 'card', 'innbucks', 'ecocash', 'onemoney', 'mobile', 'voucher', 'transfer'].map((m) =>
+          ${['cash', 'card', 'innbucks', 'ecocash', 'onemoney', 'mobile', 'voucher', 'transfer', 'account', 'credit'].map((m) =>
             `<option value="${m}" ${p.method === m ? 'selected' : ''}>${m}</option>`).join('')}
         </select>
         <select data-pc="${i}" style="max-width:78px">
@@ -1723,6 +1763,7 @@
       order_type: v.orderType || 'takeaway',
       table_no: v.table || null,
       customer_id: v.customer ? v.customer.id : null,
+      loyalty_redeem: t.loyaltyRedeem || 0,
       promo_code: v.promo ? v.promo.code : null,
       payments: state.v3.payments.map((p) => ({
         method: p.method, amount: Number(p.amount) || 0, currency: p.currency || 'USD', reference: p.reference || null
@@ -1739,6 +1780,7 @@
       state.cart.clear();
       state.discount = 0;
       state.v3.customer = null;
+      state.v3.redeemPoints = 0;
       state.v3.promo = null;
       state.v3.table = '';
       const di = $('#discountInput'); if (di) di.value = '';
@@ -1764,14 +1806,29 @@
       // No connection: keep trading. The sale is queued on this device and synced later.
       if (window.TILOffline && payload.client_id && window.TILOffline.isNetworkError(e)) {
         try {
+          const cust = v.customer || null;
+          const acctPaid = payload.payments.filter((p) => p.method === 'account').reduce((a, p) => a + (Number(p.amount) || 0), 0);
+          const creditPaid = payload.payments.filter((p) => p.method === 'credit').reduce((a, p) => a + (Number(p.amount) || 0), 0);
+          const earned = cust ? Math.floor(t.total * (Number((state.premises || {}).loyalty_rate) || 0)) : 0;
+          const redeemed = t.loyaltyRedeem || 0;
           const snap = {
-            totals: t,
+            totals: { ...t, tip: 0 },
             method: payload.payments.length > 1 ? 'split' : (payload.payments[0] ? payload.payments[0].method : 'cash'),
             total: t.total,
             items: Array.from(state.cart.values()).map((l) => ({
               name: l.item.name, qty: l.qty, unit_price: l.item.price, line_total: r2(l.item.price * l.qty)
-            }))
+            })),
+            customer: cust,
+            loyaltyEarned: earned,
+            loyaltyRedeemed: redeemed,
+            accountPoints: cust ? Math.max(0, Number(cust.points || 0) - redeemed + earned) : null,
+            accountBalance: cust ? r2(Number(cust.balance || 0) - acctPaid - creditPaid) : null
           };
+          if (cust && window.TILOffline) {
+            window.TILOffline.rememberCustomer({
+              ...cust, points: snap.accountPoints, balance: snap.accountBalance
+            });
+          }
           const local = await window.TILOffline.queueSale(payload, snap);
           resetAfterSale();
           toast('No connection - sale saved on this till and will sync automatically', 'warn', 5000);
@@ -1796,6 +1853,9 @@
     const change = res.change_due != null ? res.change_due : (o.change_due || 0);
     const invoiceUrl = res.invoice_url || (o.invoice_token ? `/invoice/${o.invoice_token}` : null);
     const absolute = invoiceUrl ? location.origin + invoiceUrl : null;
+    const digitalUrl = res.receipt_url || (o.invoice_token ? `/r/${o.invoice_token}` : null);
+    const digitalAbsolute = digitalUrl ? location.origin + digitalUrl : null;
+    const acc = res.account || null;
     const p = state.premises || {};
 
     const body = `
@@ -1813,9 +1873,15 @@
         <span class="pill">${esc(String(o.order_type).replace(/_/g, ' '))}</span>
         ${o.table_no ? `<span class="pill">Table ${esc(o.table_no)}</span>` : ''}
         ${o.promo_code ? `<span class="pill ok">${esc(o.promo_code)}</span>` : ''}
-        ${res.offline ? '<span class="pill warn">Saved offline \u00b7 syncs automatically</span>' : ''}
+        ${res.offline ? '<span class="pill warn">Pending sync \u00b7 saved on this till</span>' : ''}
         ${res.loyalty && res.loyalty.earned ? `<span class="pill warn">+${res.loyalty.earned} pts</span>` : ''}
+        ${res.loyalty && res.loyalty.redeemed ? `<span class="pill ok">\u2212${res.loyalty.redeemed} pts</span>` : ''}
       </div>
+      ${acc ? `<div class="v8-receipt-account">
+        <div><span>Points balance</span><b>${acc.points} pts</b></div>
+        <div><span>${Number(acc.balance) >= 0 ? 'Store credit' : 'Account owed'}</span><b>${cur(Math.abs(Number(acc.balance || 0)))}</b></div>
+      </div>` : ''}
+      ${res.offline ? `<div class="tile-hint" style="margin-top:12px">This receipt is stored on this device. The server receipt number, QR code and digital share link become available after sync.</div>` : ''}
 
       <div style="margin-top:18px;border-top:1px dashed var(--line);padding-top:14px">
         ${res.items.map((i) => `
@@ -1829,6 +1895,8 @@
           <span>Service charge</span><span class="mono">${cur(o.service_charge)}</span></div>` : ''}
         ${o.delivery_fee > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0">
           <span>Delivery</span><span class="mono">${cur(o.delivery_fee)}</span></div>` : ''}
+        ${Number(o.tip || 0) > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0">
+          <span>Tip</span><span class="mono">${cur(o.tip)}</span></div>` : ''}
         ${o.tax_amount > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0;color:var(--text-faint)">
           <span>${p.tax_inclusive ? 'Tax included' : 'Tax'} (${Number(p.tax_rate) || 0}%)</span>
           <span class="mono">${cur(o.tax_amount)}</span></div>` : ''}
@@ -1843,6 +1911,20 @@
           </div>` : ''}
       </div>
 
+      ${digitalAbsolute ? `
+        <div class="v8-receipt-share" id="receiptShareBox">
+          <div class="v8-share-qr" id="receiptQr"><span class="tile-hint">Loading QR\u2026</span></div>
+          <div class="v8-share-side">
+            <div class="v8-share-title">Digital receipt</div>
+            <div class="v8-share-url mono">${esc(digitalAbsolute)}</div>
+            <div class="v8-share-btns">
+              <button class="btn btn-ghost btn-sm" id="shareWa">WhatsApp</button>
+              <button class="btn btn-ghost btn-sm" id="shareSms">SMS</button>
+              <button class="btn btn-ghost btn-sm" id="shareCopy">Copy link</button>
+              <a class="btn btn-ghost btn-sm" id="shareOpen" href="${esc(digitalUrl)}" target="_blank" rel="noopener">Open</a>
+            </div>
+          </div>
+        </div>` : ''}
       ${absolute ? `
         <div class="field" style="margin-top:18px">
           <label>Printer link</label>
@@ -1862,6 +1944,59 @@
            <button class="btn btn-primary" data-close>New sale</button>`
         : `<button class="btn btn-primary" data-close>New sale</button>`
     });
+
+    if (digitalAbsolute) {
+      let sharePayload = null;
+      const loadShare = async () => {
+        if (sharePayload) return sharePayload;
+        if (!o.id) return null;
+        try { sharePayload = await api(`/api/orders/${o.id}/receipt`); } catch (e) { sharePayload = null; }
+        return sharePayload;
+      };
+      const logShare = async (channel) => {
+        if (!o.id) {
+          if (window.TILOffline) {
+            await window.TILOffline.queueReceiptShare({ order_client_id: o.client_id, channel });
+            toast('Receipt share queued — will send when online', 'warn', 3200);
+          }
+          return null;
+        }
+        try { return await api(`/api/orders/${o.id}/receipt/share`, { method: 'POST', body: { channel, client_uuid: window.TILOffline ? window.TILOffline.newId() : undefined } }); }
+        catch (e) {
+          if (window.TILOffline && window.TILOffline.isNetworkError(e)) {
+            await window.TILOffline.queueReceiptShare({ order_id: o.id, channel });
+            toast('Receipt share queued — will send when online', 'warn', 3200);
+          }
+          return null;
+        }
+      };
+      loadShare().then((pl) => {
+        const qrHost = $('#receiptQr');
+        if (qrHost && pl && pl.qr_svg) qrHost.innerHTML = pl.qr_svg;
+        else if (qrHost) qrHost.innerHTML = '<span class="tile-hint">QR unavailable</span>';
+      });
+      const waBtn = $('#shareWa');
+      if (waBtn) waBtn.addEventListener('click', async () => {
+        const pl = (await logShare('whatsapp')) || (await loadShare());
+        const url = (pl && pl.whatsapp_url) || ('https://wa.me/?text=' + encodeURIComponent(digitalAbsolute));
+        window.open(url, '_blank', 'noopener');
+        toast('Receipt ready to share on WhatsApp', 'ok');
+      });
+      const smsBtn = $('#shareSms');
+      if (smsBtn) smsBtn.addEventListener('click', async () => {
+        const pl = (await logShare('sms')) || (await loadShare());
+        const url = (pl && pl.sms_url) || ('sms:?body=' + encodeURIComponent(digitalAbsolute));
+        window.location.href = url;
+        toast('Opening SMS with receipt link', 'ok');
+      });
+      const copyBtn = $('#shareCopy');
+      if (copyBtn) copyBtn.addEventListener('click', async () => {
+        const pl = (await logShare('copy')) || (await loadShare());
+        const url = (pl && pl.share_url) || digitalAbsolute;
+        try { await navigator.clipboard.writeText(url); toast('Digital receipt link copied', 'ok'); }
+        catch (e) { toast('Copy failed \u2014 select the link', 'warn'); }
+      });
+    }
 
     if (absolute) {
       $('#copyInv').addEventListener('click', async () => {
