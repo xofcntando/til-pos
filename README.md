@@ -13,9 +13,17 @@ registry, time-of-day price rules and a transactional notification outbox. See �
 
 ---
 
-## Demo video
+## Demo videos
 
-[Watch the 99-second v7 walkthrough with voiceover](docs/demo/til-pos-demo.mp4) (also playable on the site at `/demo`). Multi-currency (USD, ZiG, ZAR) and InnBucks/EcoCash/OneMoney tenders are supported at the till and in the shift cash-up: sign in, open a shift, ring a sale, print a receipt/A4 invoice with QR code, close the shift with a cash-up, then the back office (dashboard, turnover, shifts), the v6 readiness screens (Intelligence with live floor + forecast + risk, Recipes & variance, Compliance) and the pricing page. Demo login: Demo Store / Demo Operator / PIN 1234.
+The site gallery at `/demo` plays the refreshed v8 overview and one short video per new feature (all recorded from the real app, with captions and voiceover):
+
+- [v8 overview](docs/demo/v8-overview.mp4) — the whole till in about 60 seconds.
+- [v8 customer accounts & loyalty](docs/demo/v8-loyalty.mp4) — points, store credit, credit sales and the customer ledger.
+- [v8 table tabs & split bills](docs/demo/v8-table-tabs.mp4) — open a tab, add orders, mark kitchen tickets with the table, add a tip and split the bill.
+- [v8 digital receipts](docs/demo/v8-digital-receipt.mp4) — QR code, public share link, WhatsApp/SMS actions and share log.
+- [v7 walkthrough](docs/demo/til-pos-demo.mp4) — the earlier 99-second tour.
+
+Multi-currency (USD, ZiG, ZAR) and InnBucks/EcoCash/OneMoney tenders are supported at the till and in the shift cash-up. Demo login: Demo Store / Demo Operator / PIN 1234.
 
 ## 1. What it does
 
@@ -142,6 +150,34 @@ New API: `GET /api/live/stream|recent|stats`, `GET /api/forecast/demand|revenue|
 `GET /api/intelligence/overview`, `GET /api/v6/status`. Managers stay locked to their own premises
 on every one of them.
 
+### v8 additions — 2027 POS market
+- **Customer accounts.** Customers now carry a real account: a **loyalty points** balance earned per
+  spend and redeemable at the till against a sale (100 points = 1.00), **store credit / account
+  balance**, and **credit sales (pay later)** up to a per-customer credit limit. Every movement is
+  written to the **customer ledger** (`customer_ledger`) with balance-after and points-after, so the
+  back-office customer screen shows balance, points, limit and full history. Receipts print points
+  earned/redeemed, points balance and store credit / amount owed. Checkout accepts `account` and
+  `credit` tenders alongside cash, card and mobile money, and refuses credit above the limit.
+- **Table tabs and split bills.** Restaurant service can open a **tab against a table**, add
+  multiple orders to it while guests are still ordering, and settle the whole bill at once with a
+  **tip** and a **split across payment methods** (cash + card + mobile etc.). Tab orders stay in a
+  `tab` state until closed, appear on the kitchen board with a **Table N** badge, then become paid
+  orders and payments on close. A back-office **Table tabs** screen lists open and closed tabs with
+  totals, tips and payments.
+- **Digital receipts.** Every order already has a secret `invoice_token`; v8 adds a public
+  mobile-first receipt page at `/r/<token>` (plus `GET /api/receipts/<token>`), an inline **QR code**
+  and **WhatsApp / SMS / copy-link share actions on the till receipt screen**, and a `receipt_shares`
+  audit log. Sharing to a phone number queues a receipt message in the existing notifications
+  outbox. The printable `/invoice/<token>` page keeps its 80 mm / 58 mm / A4 formats and also shows
+  the account balance and tip.
+
+New API: `GET /api/customers/accounts/summary`, `GET /api/customers/:id/ledger`,
+`POST /api/customers/:id/account`, `POST /api/customers/:id/points`,
+`GET/POST /api/tables/tabs`, `GET /api/tables/tabs/:id`, `POST /api/tables/tabs/:id/orders`,
+`POST /api/tables/tabs/:id/close`, `GET /api/receipts/:token` (public), `/r/:token` (public page),
+`GET /api/orders/:id/receipt`, `POST /api/orders/:id/receipt/share`,
+`GET /api/receipts/recent`, `GET /api/receipts/shares`, `GET /api/v8/status`.
+
 ### Cross-cutting
 - **Hard premises isolation.** A user is bound to exactly one premises and the *server* — not
   the interface — refuses every request for another store. Query parameters like
@@ -251,7 +287,7 @@ any phone at the counter.
 til-pos/
 ├── server/
 │   ├── index.js      Express app, all routes, auth, scoping, audit
-│   ├── api3.js .. api6.js   v3–v6 API routes
+│   ├── api3.js .. api8.js   v3–v8 API routes
 │   ├── events.js     SSE hub — scoped fan-out + 200-event replay buffer
 │   ├── forecast.js   weekday-seasonal model, damped trend, backtested WAPE/MAPE
 │   ├── risk.js       ten fraud/anomaly rules, weighted and deduplicated
@@ -267,6 +303,7 @@ til-pos/
 │   ├── app.js        SPA logic
 │   ├── v5.js / offline.js / sw.js   procurement UI, offline queue, service worker
 │   ├── v6.js         v6 UI: intelligence, recipes/variance/counts, devices, compliance
+│   ├── v8.js / v8.css   v8 UI: customer accounts, table tabs, digital receipts
 │   ├── v6.css        v6 component layer on the theme tokens
 │   └── styles.css    Theme tokens + layout
 ├── scripts/
@@ -658,6 +695,18 @@ All routes are JSON. Authentication is the session cookie.
 | POST | `/api/notifications/:id/sent|retry` | manager, admin (scoped) |
 | GET | `/api/intelligence/overview` | manager, admin (scoped) |
 | GET | `/api/v6/status` | any signed-in |
+| GET | `/api/customers/accounts/summary` | manager, admin (scoped) |
+| GET | `/api/customers/:id/ledger` | manager, admin (scoped) |
+| POST | `/api/customers/:id/account|points` | operator, manager, admin (scoped) |
+| GET/POST | `/api/tables/tabs` | operator, manager, admin (scoped) |
+| GET | `/api/tables/tabs/:id` | operator, manager, admin (scoped) |
+| POST | `/api/tables/tabs/:id/orders|close` | operator, manager, admin (scoped) |
+| GET | `/api/receipts/:token` | public |
+| GET | `/r/:token` | public — mobile digital receipt with QR |
+| GET | `/api/orders/:id/receipt` | operator, manager, admin (scoped) |
+| POST | `/api/orders/:id/receipt/share` | operator, manager, admin (scoped) |
+| GET | `/api/receipts/recent|shares` | manager, admin (scoped) |
+| GET | `/api/v8/status` | any signed-in |
 
 ---
 
@@ -690,6 +739,16 @@ risk_events id, premises_id, rule, score, severity, detail, dedupe_key (unique),
 notifications id, premises_id, channel, subject, body, status, tries, at, sent_at
 audit_seals id, at, user_id, seq, hash, note
 forecast_cache id, premises_id, kind, key, payload, at
+-- v8 ------------------------------------------------------------------
+customers.balance, customers.credit_limit
+customer_ledger id, premises_id, customer_id, at, kind, amount, balance_after,
+           points_delta, points_after, reference, order_id, user_id, note
+table_tabs id, tab_no (unique), premises_id, table_no, status, guests, note,
+           opened_by, opened_at, closed_by, closed_at, subtotal, service_charge,
+           tax_amount, tip, total, paid, closed_order_id, created_at
+orders.tab_id, orders.tip
+order_payments.tab_id
+receipt_shares id, premises_id, order_id, channel, recipient, token, created_by, at
 ```
 
 Migrations are plain SQL files in `supabase/migrations/`, applied on boot by `server/pgdb.js`
@@ -764,6 +823,21 @@ The v6 screens were also driven in a real browser: sign-in through the concealed
 then Intelligence, Recipes & variance, Devices and Compliance, plus the recipe, blind-count and
 components modals — all rendering correctly against the Midnight theme with the watermark, the
 "2027 readiness" nav group, a populated live feed and the live event pill.
+
+### v8 automated smoke test
+
+`scripts/smoke-v8.js` exercises the v8 surface against a running server and asserts **49 checks**:
+customer store-credit top-up, a sale paid from store credit, loyalty redemption, a credit sale
+(pay later), credit-limit refusal, the customer ledger and accounts summary; opening a table tab,
+adding an order, the kitchen ticket carrying the table number, closing the tab with a tip and a
+split cash + card payment; the public receipt link, QR SVG, WhatsApp/SMS URLs, share logging and
+the public `/r/<token>` page; plus premises isolation.
+
+```
+BASE=http://localhost:3000 node scripts/smoke-v8.js
+```
+
+Result on a clean database: **49 passed, 0 failed** (and `scripts/smoke-v6.js` still passes all 72).
 
 ---
 
