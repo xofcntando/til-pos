@@ -175,6 +175,7 @@ app.get('/api/health', (req, res) => {
     ok: true,
     app: 'Ntando Till — Till Operator System',
     version: 6,
+    ui: 'v7-beta',
     release: '2027 readiness',
     schema: 6,
     modules: [
