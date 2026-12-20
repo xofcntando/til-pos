@@ -65,7 +65,7 @@ registry, time-of-day price rules and a transactional notification outbox. See �
   monthly **targets** with progress and a run-rate projection, and CSV export.
 - **Expenses & P&L.** Record expenses by category and supplier; the profit-and-loss view shows
   turnover, cost of sales (from item costs), gross profit, expenses and net profit.
-- **Backup.** Admins can download a consistent SQLite snapshot from the sidebar.
+- **Backup.** Admins can download a JSON snapshot of the Postgres database from the sidebar.
 
 New API: `GET /api/brands` (public), `/api/manage/brands[/:id[/items|/sync]]` (admin writes),
 `GET /api/turnover`, `/api/turnover/export.csv`, `/api/turnover/targets`, `/api/expenses`,
@@ -242,7 +242,7 @@ any phone at the counter.
 ## 7. Tech stack
 
 - **Node.js 20+** and **Express 4**
-- **SQLite** through `better-sqlite3` (WAL mode) — a single file, no external database
+- **Supabase Postgres** through `pg` (session pooler); SQL migrations live in `supabase/migrations/`
 - **Vanilla JS** single-page app — no build step, no bundler, no framework
 - Hand-written CSS with a theme-token system
 - `scrypt` password hashing from Node's `crypto`
@@ -251,17 +251,17 @@ any phone at the counter.
 til-pos/
 ├── server/
 │   ├── index.js      Express app, all routes, auth, scoping, audit
-│   ├── api5.js       v5 procurement (suppliers, reorder engine, purchase orders)
-│   ├── schema5.js    v5 additive migration
-│   ├── api6.js       v6 API (live, forecast, risk, recipes, counts, compliance, devices,
-│   │                 price rules, notifications)
-│   ├── schema6.js    v6 additive migration (idempotent addColumn)
+│   ├── api3.js .. api6.js   v3–v6 API routes
 │   ├── events.js     SSE hub — scoped fan-out + 200-event replay buffer
 │   ├── forecast.js   weekday-seasonal model, damped trend, backtested WAPE/MAPE
 │   ├── risk.js       ten fraud/anomaly rules, weighted and deduplicated
 │   ├── chain.js      tamper-evident audit hash chain and seals
-│   ├── db.js         Schema, migrations (PRAGMA user_version), brand menu templates
+│   ├── pgdb.js       Postgres pool + async DB compatibility shim + migration runner
+│   ├── db.js         Boot bootstrap, seed data, brand menu templates
 │   └── helpers.js    Timezone-aware dates, hashing, ids, money rounding
+├── supabase/
+│   ├── migrations/0001_init.sql   Postgres schema (translated from SQLite v6)
+│   └── README.md     Migrations + environment variable notes
 ├── public/
 │   ├── index.html    All screens in one document
 │   ├── app.js        SPA logic
@@ -271,7 +271,7 @@ til-pos/
 │   └── styles.css    Theme tokens + layout
 ├── scripts/
 │   └── smoke-v6.js   end-to-end v6 test (72 assertions)
-├── render.yaml       Render blueprint (web service + persistent disk)
+├── render.yaml       Render blueprint (web service + Supabase env vars)
 └── package.json
 ```
 
@@ -285,12 +285,20 @@ npm start
 # → http://localhost:3000
 ```
 
-The database is created at `./data/til.db` on first boot. Set `DB_PATH` to put it elsewhere and
-`BIZ_TZ` to change the business timezone.
+The database is **Supabase Postgres**. Set `DATABASE_URL` to the Supabase session pooler
+connection URI (never commit it) and optionally `BIZ_TZ` for the business timezone. On boot the
+server applies any pending SQL migrations from `supabase/migrations/` automatically and records
+them in `schema_migrations`.
 
 ```bash
-DB_PATH=/var/data/til.db BIZ_TZ=Africa/Harare npm start
+DATABASE_URL='postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres' \
+SUPABASE_URL='https://bczzuybrghmzwloumkcq.supabase.co' \
+SUPABASE_PUBLISHABLE_KEY='<publishable-key>' \
+BIZ_TZ=Africa/Harare npm start
 ```
+
+`DATABASE_URL` is required; the server exits with a clear error if it is missing. `PGSSL=disable`
+can be set for a local Postgres without TLS. See `supabase/README.md` for migration details.
 
 ---
 
@@ -314,28 +322,28 @@ services:
         value: 20.19.0
       - key: BIZ_TZ
         value: Africa/Harare
-      - key: DB_PATH
-        value: /var/data/til.db
-    disk:
-      name: til-data
-      mountPath: /var/data
-      sizeGB: 1
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        value: https://bczzuybrghmzwloumkcq.supabase.co
+      - key: SUPABASE_PUBLISHABLE_KEY
+        value: sb_publishable_kVakCj8V_d_TefoXrBz-2g_bQxb9iQG
 ```
 
 Steps:
 
 1. Push this repository to GitHub.
 2. In Render: **New → Blueprint**, point it at the repo. Render reads `render.yaml`.
-3. Wait for the build. On Node 20, `better-sqlite3` downloads a **prebuilt binary** — no
-   compiler runs, so `npm install` finishes in about a second.
-4. Open the URL, tap the brand five times, sign in as `Ntando` / `mods`, and change the password.
+3. In Render, set `DATABASE_URL` (marked `sync: false` in the blueprint) to the Supabase
+   Postgres session pooler URI. `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are in
+   `render.yaml`.
+4. Wait for the build (`npm install`), then open the URL, tap the brand five times, sign in as
+   `Ntando` / `mods`, and change the password.
 
-> **Use a plan with a disk.** The free plan has an ephemeral filesystem — the SQLite file would
-> be wiped on every deploy and restart. The blueprint uses `starter` with a 1 GB disk at
-> `/var/data`, which keeps `til.db` across deploys.
-
-Set `ADMIN_USER` / `ADMIN_PASS` in the Render dashboard if you want non-default first-run
-credentials. They are only read when the database is first created.
+Data lives in Supabase, not on a Render disk, so no persistent disk is needed and data survives
+deploys/restarts. SQL migrations run automatically on boot and are tracked in
+`schema_migrations`. Set `ADMIN_USER` / `ADMIN_PASS` in the Render dashboard if you want
+non-default first-run credentials; they are only read when the database is first created.
 
 ### 9.1 Creating the service by hand (Web Service, not Blueprint)
 
@@ -349,44 +357,36 @@ every setting has to be typed in. Use exactly these:
 | Start Command | `npm start` |
 | Health Check Path | `/api/health` |
 
-**Environment → Add Environment Variable** (all three are required):
+**Environment → Add Environment Variable** (all required):
 
 | Key | Value |
 | --- | ----- |
 | `NODE_VERSION` | `20.19.0` |
-| `DB_PATH` | `/var/data/til.db` |
 | `BIZ_TZ` | `Africa/Harare` |
+| `DATABASE_URL` | Supabase Postgres session pooler URI (secret) |
+| `SUPABASE_URL` | `https://bczzuybrghmzwloumkcq.supabase.co` |
+| `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key |
 
-**Disks → Add Disk:** Name `til-data`, Mount Path `/var/data`, Size `1 GB`.
-The disk only exists on **Starter** ($7/mo) or higher; the free tier cannot mount one.
+No persistent disk is required: all state is in Supabase Postgres.
 
 ### 9.2 Troubleshooting the build
 
-**`better-sqlite3` fails with `'class v8::Object' has no member named 'GetPrototype'`**
+**Server exits with `DATABASE_URL is required`**
 
-Render picked a Node version newer than the one `better-sqlite3` supports, so it tried to
-compile the native addon from source against a V8 API that no longer exists. This project pins
-Node to 20 in three places so it cannot happen:
+Set `DATABASE_URL` in Render → Environment to the Supabase Postgres **session pooler** URI
+(Project Settings → Database → Connection string → Session pooler). Do not commit it.
 
-- `package.json` → `"engines": { "node": "20.x" }`
-- `.node-version` → `20.19.0`
-- `render.yaml` → `NODE_VERSION: 20.19.0`
+**Migrations fail on boot**
 
-If you created the service by hand, the `.node-version` file and `render.yaml` are both
-ignored — you **must** add `NODE_VERSION=20.19.0` in the dashboard's Environment tab and then
-**Manual Deploy → Clear build cache & deploy**. Without the env var, Render falls back to the
-newest Node release and the build fails again.
+Check the Render logs for `Migration 0001_init.sql failed: ...` and confirm the database user
+can create tables in the `public` schema. Migrations are recorded in `schema_migrations`, so a
+successful boot only runs pending files.
 
 **Build succeeds but the deploy still runs old code**
 
 Render deploys the commit that existed when the deploy was triggered. After pushing, open the
 service and hit **Manual Deploy → Deploy latest commit**, and confirm the commit hash in the
 log matches `git log -1` on your machine.
-
-**Data disappears after every deploy**
-
-`DB_PATH` is pointing at ephemeral storage, or no disk is mounted. It must be
-`/var/data/til.db` with a 1 GB disk mounted at `/var/data`.
 
 ---
 
@@ -416,10 +416,10 @@ an argument with an auditor or a tax authority.
 
 *Compliance — tamper-evident audit chain, fiscal numbering, pricing and outbox.*
 
-Everything here is additive. No existing table was dropped, no existing endpoint changed shape,
-and a v5 database upgrades in place on boot with `PRAGMA user_version` moving from 5 to 6. The
-front end is still a no-build vanilla SPA, and the hard premises isolation that v5 enforced is
-applied to every new route as well.
+Everything here is additive. No existing table was dropped, no existing endpoint changed shape.
+The SQLite schema was translated to Postgres in `supabase/migrations/0001_init.sql` (column
+names unchanged). The front end is still a no-build vanilla SPA, and the hard premises isolation
+that v5 enforced is applied to every new route as well.
 
 ### 10.1 Live operations
 
@@ -591,8 +591,8 @@ New columns: `menu_items.is_component`; `orders.fiscal_no`, `orders.fiscal_year`
 `audit_log.seq`, `audit_log.prev_hash`, `audit_log.hash`; `shifts.closed_by`,
 `shifts.blind_counted`.
 
-All of it is applied by `server/schema6.js` through an `addColumn()` helper that checks
-`PRAGMA table_info` first, which makes the migration idempotent — booting twice is a no-op.
+All of it is part of `supabase/migrations/0001_init.sql`; the migration runner records applied
+files in `schema_migrations`, so booting twice is a no-op.
 
 ### 10.13 What v6 deliberately does not do
 
@@ -692,10 +692,9 @@ audit_seals id, at, user_id, seq, hash, note
 forecast_cache id, premises_id, kind, key, payload, at
 ```
 
-`PRAGMA user_version` drives migrations. Version 6 is the current schema. Upgrades from v5 are
-**additive and in place** — `server/schema6.js` adds tables and columns behind a
-`PRAGMA table_info` check, so no data is dropped and booting twice is a no-op. A database from
-v1 (the fake demo premises) is still dropped and rebuilt on boot.
+Migrations are plain SQL files in `supabase/migrations/`, applied on boot by `server/pgdb.js`
+and tracked in `schema_migrations` so booting twice is a no-op. `0001_init.sql` is the full
+Postgres schema translated from the SQLite v6 schema (see `supabase/README.md`).
 
 ---
 
