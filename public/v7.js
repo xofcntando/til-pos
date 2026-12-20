@@ -96,3 +96,78 @@
     else if (e.key === 'Enter' && items[sel]) { e.preventDefault(); run(items[sel]); }
   });
 })();
+
+/* ---------- v7 beta: easy POS (search, quick discount, shortcuts, logo marks) ---------- */
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+
+  // BETA mark next to every brand title (till, kitchen, login, back office)
+  function marks() {
+    document.querySelectorAll('.tb-title, .brand-name, .bo-side-brand .bt').forEach(function (el) {
+      if (!el.querySelector('.beta-logo-mark')) {
+        var m = document.createElement('span'); m.className = 'beta-logo-mark'; m.textContent = 'BETA'; el.appendChild(m);
+      }
+    });
+  }
+
+  // Menu search - filters visible tiles; re-applied whenever the grid re-renders
+  var q = '';
+  function applyFilter() {
+    var grid = $('#menuGrid'); if (!grid) return;
+    var cards = grid.querySelectorAll('.menu-card'), shown = 0;
+    cards.forEach(function (c) {
+      var hit = !q || c.textContent.toLowerCase().indexOf(q) !== -1;
+      c.style.display = hit ? '' : 'none'; if (hit) shown++;
+    });
+    var nm = grid.querySelector('.beta-nomatch');
+    if (q && cards.length && !shown) {
+      if (!nm) { nm = document.createElement('div'); nm.className = 'empty-state beta-nomatch'; nm.textContent = 'No items match your search.'; grid.appendChild(nm); }
+    } else if (nm) nm.remove();
+  }
+  function setupSearch() {
+    var pane = $('.menu-pane'), tabs = $('#catTabs'), grid = $('#menuGrid');
+    if (!pane || !tabs || !grid || $('.beta-search')) return;
+    var box = document.createElement('div'); box.className = 'beta-search';
+    box.innerHTML = '<input class="input" type="search" placeholder="Search menu..." autocomplete="off" aria-label="Search menu" /><kbd>/</kbd>';
+    pane.insertBefore(box, tabs);
+    var inp = box.querySelector('input');
+    inp.addEventListener('input', function () {
+      q = inp.value.trim().toLowerCase();
+      if (q) { var all = Array.prototype.find.call(tabs.children, function (t) { return /^all$/i.test(t.textContent.trim()); });
+               if (all && !all.classList.contains('active')) all.click(); }
+      applyFilter();
+    });
+    new MutationObserver(applyFilter).observe(grid, { childList: true });
+  }
+
+  // Quick discount chips (use the normal Apply button, so manager-PIN rules still run)
+  function setupChips() {
+    var row = $('.discount-row'), inp = $('#discountInput'), apply = $('#applyDiscount');
+    if (!row || !inp || !apply || $('.beta-chips')) return;
+    var wrap = document.createElement('div'); wrap.className = 'beta-chips';
+    [['5%', .05], ['10%', .10], ['No discount', 0]].forEach(function (d) {
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'beta-chip'; b.textContent = d[0];
+      b.addEventListener('click', function () {
+        var sub = parseFloat(($('#sumSubtotal') || {}).textContent.replace(/[^0-9.\-]/g, '')) || 0;
+        inp.value = d[1] ? (Math.round(sub * d[1] * 100) / 100).toFixed(2) : '0';
+        apply.click();
+      });
+      wrap.appendChild(b);
+    });
+    row.parentNode.insertBefore(wrap, row);
+  }
+
+  // Shortcuts: / search, F9 charge, Esc clear search
+  document.addEventListener('keydown', function (e) {
+    if (document.documentElement.getAttribute('data-ui') !== 'beta') return;
+    var inp = $('.beta-search input'), tag = (e.target.tagName || '').toLowerCase();
+    var typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+    if (e.key === '/' && !typing && inp && inp.offsetParent) { e.preventDefault(); inp.focus(); }
+    else if (e.key === 'Escape' && inp && e.target === inp) { inp.value = ''; q = ''; applyFilter(); inp.blur(); }
+    else if (e.key === 'F9') { var pay = $('#payBtn'); if (pay && pay.offsetParent) { e.preventDefault(); pay.click(); } }
+  });
+
+  function tick() { marks(); setupSearch(); setupChips(); }
+  tick(); setInterval(tick, 1500);
+})();

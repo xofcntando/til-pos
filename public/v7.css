@@ -143,3 +143,43 @@ html[data-ui="beta"] .beta-badge { display: inline-flex; }
 .beta-pal-empty { padding: 18px; color: var(--text-faint); font-size: 13px; text-align: center; }
 .beta-pal-foot { display: flex; gap: 14px; padding: 9px 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-faint); }
 @media (max-width: 760px) { .beta-pill kbd { display: none; } }
+
+/* ======================= v7 beta: easy POS additions ======================= */
+/* Logo + BETA mark on every screen header */
+html[data-ui="beta"] .tb-mark-img { width: 44px; height: 44px; border-radius: 12px; box-shadow: 0 6px 18px var(--brand-glow); }
+html[data-ui="beta"] .brand-mark-img { width: 64px; height: 64px; border-radius: 16px; box-shadow: 0 10px 28px var(--brand-glow); }
+html[data-ui="beta"] .boot-logo { filter: drop-shadow(0 10px 30px var(--brand-glow)); }
+html[data-ui="beta"] .bo-side-brand img { width: 40px; height: 40px; border-radius: 11px; }
+html[data-ui="beta"] .topbar .tb-title { font-size: 16px; }
+.beta-logo-mark { display: none; }
+html[data-ui="beta"] .beta-logo-mark {
+  display: inline-block; margin-left: 8px; font-size: 9px; font-weight: 800; letter-spacing: .12em;
+  padding: 2px 6px; border-radius: 999px; vertical-align: middle;
+  background: linear-gradient(135deg, var(--brand), var(--brand-2)); color: var(--on-brand);
+}
+/* Faint logo watermark behind the till menu */
+html[data-ui="beta"] .menu-pane { position: relative; }
+html[data-ui="beta"] .menu-pane::after {
+  content: ""; position: absolute; right: 18px; bottom: 14px; width: 120px; height: 120px;
+  background: url(/logo.svg) center/contain no-repeat; opacity: .06; pointer-events: none;
+}
+
+/* Touch-friendly till */
+html[data-ui="beta"] .menu-grid { grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 12px; }
+html[data-ui="beta"] .menu-card { min-height: 104px; padding: 14px; }
+html[data-ui="beta"] .menu-card .mc-name { font-size: 15px; }
+html[data-ui="beta"] .menu-card .mc-price { font-size: 16px; }
+html[data-ui="beta"] .topbar .btn-sm { padding: 10px 14px; font-size: 13px; }
+html[data-ui="beta"] #payBtn { min-height: 58px; font-size: 18px; letter-spacing: .02em; }
+html[data-ui="beta"] .sum-row.total { font-size: 22px; }
+html[data-ui="beta"] .cart-items button { min-width: 38px; min-height: 38px; }
+
+/* Search + quick discount */
+.beta-search { display: none; }
+html[data-ui="beta"] .beta-search { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.beta-search .input { flex: 1; font-size: 15px; padding: 12px 14px; }
+.beta-search kbd { font: 600 10px/1 var(--mono, monospace); padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line); color: var(--text-faint); }
+.beta-chips { display: none; }
+html[data-ui="beta"] .beta-chips { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.beta-chip { padding: 8px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--panel-2); border: 1px solid var(--line); color: var(--text-dim); }
+.beta-chip:hover { border-color: var(--brand); color: var(--text); }
