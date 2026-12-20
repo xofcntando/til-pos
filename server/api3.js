@@ -14,7 +14,7 @@
 const crypto = require('crypto');
 const { ORDER_TYPES, getVertical, verticalList, VERTICAL_KEYS } = require('./verticals');
 
-const METHODS = ['cash', 'card', 'mobile', 'voucher', 'transfer', 'innbucks', 'ecocash', 'onemoney'];
+const METHODS = ['cash', 'card', 'mobile', 'voucher', 'transfer', 'innbucks', 'ecocash', 'onemoney', 'account', 'credit'];
 
 function isoAddDays(iso, n) {
   const d = new Date(iso + 'T12:00:00Z');
@@ -314,6 +314,24 @@ module.exports = function register(app, ctx) {
     if (paid + 0.005 < total) {
       return fail(res, 400, `Payments total ${paid.toFixed(2)} but the bill is ${total.toFixed(2)}`);
     }
+
+    /* v8 customer account tenders: store credit (account) and pay-later (credit). */
+    const accountPaid = money(payments.filter((p) => p.method === 'account').reduce((s, p) => s + p.amount, 0));
+    const creditPaid = money(payments.filter((p) => p.method === 'credit').reduce((s, p) => s + p.amount, 0));
+    if (accountPaid > 0 || creditPaid > 0) {
+      if (!customer) return fail(res, 400, 'Attach a customer before using store credit or credit sale');
+      if (accountPaid > Number(customer.balance || 0) + 0.005) {
+        return fail(res, 400, `Customer store credit is only ${money(Number(customer.balance) || 0).toFixed(2)}`);
+      }
+      if (creditPaid > 0) {
+        const limit = Number(customer.credit_limit || 0);
+        const owed = Math.max(0, -(Number(customer.balance) || 0));
+        if (!(limit > 0)) return fail(res, 403, 'This customer has no credit limit set');
+        if (owed + creditPaid > limit + 0.005) {
+          return fail(res, 400, `Credit limit ${money(limit).toFixed(2)} exceeded (owed ${money(owed).toFixed(2)})`);
+        }
+      }
+    }
     // Change can only come out of the cash drawer, never a card terminal.
     const cashPaid = money(payments.filter((p) => p.method === 'cash')
       .reduce((s, p) => s + p.amount, 0));
@@ -387,12 +405,29 @@ module.exports = function register(app, ctx) {
       for (const p of payments) await insPay.run(orderId, p.method, p.amount, p.reference, nowISO(), p.currency || 'USD', p.orig_amount, p.rate || 1);
 
       if (customer) {
+        const newPoints = Math.max(0, Number(customer.points) - loyaltyRedeemed + loyaltyEarned);
+        const balanceDelta = money(-accountPaid - creditPaid);
+        const newBalance = money(Number(customer.balance || 0) + balanceDelta);
         await db.prepare(
-          `UPDATE customers SET visits = visits + 1, spend = ?, points = ?, last_visit = ?
+          `UPDATE customers SET visits = visits + 1, spend = ?, points = ?, balance = ?, last_visit = ?
            WHERE id = ?`
-        ).run(money(Number(customer.spend) + total),
-          Math.max(0, Number(customer.points) - loyaltyRedeemed + loyaltyEarned),
-          nowISO(), customer.id);
+        ).run(money(Number(customer.spend) + total), newPoints, newBalance, nowISO(), customer.id);
+        const pointsDelta = loyaltyEarned - loyaltyRedeemed;
+        if (pointsDelta !== 0 || balanceDelta !== 0) {
+          const kind = creditPaid > 0 ? 'credit_sale' : (accountPaid > 0 ? 'account_payment' : 'sale_points');
+          const note = [
+            accountPaid > 0 ? `store credit ${accountPaid.toFixed(2)}` : '',
+            creditPaid > 0 ? `pay later ${creditPaid.toFixed(2)}` : '',
+            loyaltyEarned > 0 ? `+${loyaltyEarned} pts` : '',
+            loyaltyRedeemed > 0 ? `-${loyaltyRedeemed} pts` : ''
+          ].filter(Boolean).join(', ');
+          await db.prepare(
+            `INSERT INTO customer_ledger (premises_id, customer_id, at, kind, amount, balance_after,
+               points_delta, points_after, reference, order_id, user_id, note)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+          ).run(req.user.premises_id, customer.id, nowISO(), kind, balanceDelta, newBalance,
+            pointsDelta, newPoints, ref, orderId, req.user.id, note || null);
+        }
       }
 
       if (promo) {
@@ -427,14 +462,23 @@ module.exports = function register(app, ctx) {
       }
     }
 
+    const freshCustomer = customer
+      ? await db.prepare('SELECT id, name, phone, points, balance, credit_limit, spend, visits FROM customers WHERE id = ?').get(customer.id)
+      : null;
     res.json({
       order: await db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId),
       items: orderItems, payments: orderPayments,
       change_due: change,
       invoice_url: `/invoice/${invoiceToken}`,
+      receipt_url: `/r/${invoiceToken}`,
       fiscal_no: fiscalNo,
       pricing: pricing.discount > 0 ? { saving: pricing.discount, rules: pricing.rules } : null,
-      loyalty: customer ? { earned: loyaltyEarned, redeemed: loyaltyRedeemed } : null
+      loyalty: customer ? { earned: loyaltyEarned, redeemed: loyaltyRedeemed } : null,
+      account: freshCustomer ? {
+        customer_id: freshCustomer.id, name: freshCustomer.name, phone: freshCustomer.phone,
+        points: freshCustomer.points, balance: freshCustomer.balance,
+        credit_limit: freshCustomer.credit_limit
+      } : null
     });
   });
 
@@ -527,10 +571,11 @@ module.exports = function register(app, ctx) {
       if (dupe) return fail(res, 409, 'A customer with that phone already exists');
     }
     const info = await db.prepare(
-      `INSERT INTO customers (premises_id, name, phone, email, points, visits, spend, notes, created_at)
-       VALUES (?,?,?,?,?,0,0,?,?)`
+      `INSERT INTO customers (premises_id, name, phone, email, points, visits, spend, notes, created_at, balance, credit_limit)
+       VALUES (?,?,?,?,?,0,0,?,?,?,?)`
     ).run(pid, name, phone, String(b.email || '').trim() || null,
-      Math.max(0, parseInt(b.points, 10) || 0), String(b.notes || '').slice(0, 300) || null, nowISO());
+      Math.max(0, parseInt(b.points, 10) || 0), String(b.notes || '').slice(0, 300) || null, nowISO(),
+      money(Number(b.balance) || 0), Math.max(0, money(Number(b.credit_limit) || 0)));
 
     await audit(req.user, 'CUSTOMER_CREATE', `${name}${phone ? ' · ' + phone : ''}`, undefined, pid);
     res.json({ customer: await db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid) });
@@ -544,28 +589,100 @@ module.exports = function register(app, ctx) {
     }
     const b = req.body || {};
     await db.prepare(
-      `UPDATE customers SET name = ?, phone = ?, email = ?, points = ?, notes = ? WHERE id = ?`
+      `UPDATE customers SET name = ?, phone = ?, email = ?, points = ?, notes = ?, credit_limit = ? WHERE id = ?`
     ).run(
       b.name !== undefined ? String(b.name).trim() : c.name,
       b.phone !== undefined ? (String(b.phone).trim() || null) : c.phone,
       b.email !== undefined ? (String(b.email).trim() || null) : c.email,
       b.points !== undefined ? Math.max(0, parseInt(b.points, 10) || 0) : c.points,
       b.notes !== undefined ? (String(b.notes).slice(0, 300) || null) : c.notes,
+      b.credit_limit !== undefined ? Math.max(0, money(Number(b.credit_limit) || 0)) : Number(c.credit_limit || 0),
       c.id
     );
     res.json({ customer: await db.prepare('SELECT * FROM customers WHERE id = ?').get(c.id) });
   });
 
-  app.get('/api/customers/:id', requireBackOffice, async (req, res) => {
+  async function scopedCustomer(req, res) {
     const c = await db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.params.id));
-    if (!c) return fail(res, 404, 'Customer not found');
+    if (!c) { fail(res, 404, 'Customer not found'); return null; }
     if (scopeOf(req.user) !== null && Number(c.premises_id) !== Number(req.user.premises_id)) {
-      return fail(res, 403, 'That customer belongs to another premises');
+      fail(res, 403, 'That customer belongs to another premises'); return null;
     }
+    return c;
+  }
+
+  app.get('/api/customers/:id', requireBackOffice, async (req, res) => {
+    const c = await scopedCustomer(req, res);
+    if (!c) return;
     const orders = await db.prepare(
-      'SELECT id, ref, created_at, total, order_type, status FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 50'
+      `SELECT id, ref, invoice_token, created_at, total, tip, order_type, payment_method, status,
+              loyalty_earned, loyalty_redeemed
+       FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 50`
     ).all(c.id);
-    res.json({ customer: c, orders });
+    const ledger = await db.prepare(
+      'SELECT * FROM customer_ledger WHERE customer_id = ? ORDER BY id DESC LIMIT 100'
+    ).all(c.id);
+    res.json({ customer: c, orders, ledger });
+  });
+
+  app.get('/api/customers/:id/ledger', requireBackOffice, async (req, res) => {
+    const c = await scopedCustomer(req, res);
+    if (!c) return;
+    const rows = await db.prepare(
+      'SELECT * FROM customer_ledger WHERE customer_id = ? ORDER BY id DESC LIMIT 200'
+    ).all(c.id);
+    res.json({ customer: c, ledger: rows });
+  });
+
+  /* Store credit top-up / account payment / adjustment. Positive amount adds
+     credit (or pays down money owed); negative amount deducts from credit. */
+  app.post('/api/customers/:id/account', requireRole('operator', 'manager', 'admin'), async (req, res) => {
+    const c = await scopedCustomer(req, res);
+    if (!c) return;
+    const b = req.body || {};
+    const amount = money(Number(b.amount) || 0);
+    if (!Number.isFinite(amount) || amount === 0) return fail(res, 400, 'Amount must be a non-zero number');
+    const newBalance = money(Number(c.balance || 0) + amount);
+    if (newBalance < 0 && Math.abs(newBalance) > Number(c.credit_limit || 0) + 0.005) {
+      return fail(res, 400, 'This would exceed the customer credit limit');
+    }
+    const kind = String(b.kind || (amount > 0 ? 'credit_topup' : 'account_deduction')).slice(0, 40);
+    await db.prepare('UPDATE customers SET balance = ? WHERE id = ?').run(newBalance, c.id);
+    const info = await db.prepare(
+      `INSERT INTO customer_ledger (premises_id, customer_id, at, kind, amount, balance_after,
+         points_delta, points_after, reference, order_id, user_id, note)
+       VALUES (?,?,?,?,?,?,0,?,?,NULL,?,?)`
+    ).run(c.premises_id, c.id, nowISO(), kind, amount, newBalance, Number(c.points) || 0,
+      String(b.reference || '').slice(0, 80) || null, req.user.id,
+      String(b.note || '').slice(0, 240) || null);
+    await audit(req.user, 'CUSTOMER_ACCOUNT', `${c.name} ${amount > 0 ? '+' : ''}${amount.toFixed(2)} → balance ${newBalance.toFixed(2)}`, amount, c.premises_id);
+    res.json({
+      customer: await db.prepare('SELECT * FROM customers WHERE id = ?').get(c.id),
+      entry: await db.prepare('SELECT * FROM customer_ledger WHERE id = ?').get(info.lastInsertRowid)
+    });
+  });
+
+  app.post('/api/customers/:id/points', requireRole('operator', 'manager', 'admin'), async (req, res) => {
+    const c = await scopedCustomer(req, res);
+    if (!c) return;
+    const b = req.body || {};
+    const delta = parseInt(b.delta, 10);
+    if (!Number.isFinite(delta) || delta === 0) return fail(res, 400, 'delta must be a non-zero integer');
+    const newPoints = Math.max(0, Number(c.points || 0) + delta);
+    const applied = newPoints - Number(c.points || 0);
+    await db.prepare('UPDATE customers SET points = ? WHERE id = ?').run(newPoints, c.id);
+    const info = await db.prepare(
+      `INSERT INTO customer_ledger (premises_id, customer_id, at, kind, amount, balance_after,
+         points_delta, points_after, reference, order_id, user_id, note)
+       VALUES (?,?,?,'points_adjust',0,?,?,?,?,NULL,?,?)`
+    ).run(c.premises_id, c.id, nowISO(), Number(c.balance || 0), applied, newPoints,
+      String(b.reference || '').slice(0, 80) || null, req.user.id,
+      String(b.note || '').slice(0, 240) || null);
+    await audit(req.user, 'CUSTOMER_POINTS', `${c.name} ${applied > 0 ? '+' : ''}${applied} pts → ${newPoints}`, undefined, c.premises_id);
+    res.json({
+      customer: await db.prepare('SELECT * FROM customers WHERE id = ?').get(c.id),
+      entry: await db.prepare('SELECT * FROM customer_ledger WHERE id = ?').get(info.lastInsertRowid)
+    });
   });
 
   /* ------------------------------------------------------------------ */
