@@ -42,11 +42,17 @@ const TABLES_WITH_ID = new Set([
 ]);
 
 function makePool() {
-  const connectionString = process.env.DATABASE_URL;
+  let connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error('DATABASE_URL is required: set it to your Supabase Postgres session pooler connection string.');
   }
   const sslDisabled = process.env.PGSSL === 'disable' || /sslmode=disable/i.test(connectionString);
+  /* pg treats sslmode=require/prefer/verify-ca as verify-full, which overrides our
+     ssl option and fails against Supabase's pooler cert chain. Strip it so the
+     explicit ssl setting below is what applies. */
+  connectionString = connectionString
+    .replace(/([?&])(sslmode|uselibpqcompat|sslrootcert)=[^&]*&?/gi, '$1')
+    .replace(/[?&]$/, '');
   return new Pool({
     connectionString,
     ssl: sslDisabled ? false : { rejectUnauthorized: false },
