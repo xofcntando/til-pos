@@ -338,6 +338,17 @@ module.exports = function register(app, ctx) {
   }
 
   const inList = (ids) => (ids.length ? ids.map(() => '?').join(',') : 'NULL');
+  const currencyBreakdown = (ids, from, to) => {
+    if (!ids.length) return [];
+    try {
+      return db.prepare(
+        `SELECT op.method, COALESCE(op.currency,'USD') AS currency, COUNT(*) AS n,
+                COALESCE(SUM(op.orig_amount), SUM(op.amount)) AS orig, SUM(op.amount) AS usd
+         FROM order_payments op JOIN orders o ON o.id = op.order_id
+         WHERE o.premises_id IN (${inList(ids)}) AND o.biz_date BETWEEN ? AND ? AND o.status != 'void'
+         GROUP BY op.method, COALESCE(op.currency,'USD') ORDER BY usd DESC`).all(...ids, from, to);
+    } catch (e) { return []; }
+  };
 
   /* Orders that count toward turnover: everything except voids.        */
   /* Refunds are netted off; VAT is netted off in proportion.           */
@@ -470,6 +481,7 @@ module.exports = function register(app, ctx) {
       : '$';
 
     res.json({
+      currencies: currencyBreakdown(ids, pr.from, pr.to),
       period: pr.period, from: pr.from, to: pr.to,
       previous: { from: pr.prevFrom, to: pr.prevTo, ...previous },
       current,
@@ -660,6 +672,7 @@ module.exports = function register(app, ctx) {
     const profit = r2(t.gross_profit - expenses);
     const prevProfit = r2(prev.gross_profit - prevExpenses);
     res.json({
+      currencies: currencyBreakdown(premisesScope(req), pr.from, pr.to),
       period: pr.period, from: pr.from, to: pr.to,
       turnover: t.turnover, cost_of_sales: t.cost, gross_profit: t.gross_profit,
       gross_margin_pct: t.turnover ? r2((t.gross_profit / t.turnover) * 100) : 0,

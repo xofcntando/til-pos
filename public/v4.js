@@ -139,6 +139,18 @@
     return `${d.from} to ${d.to}`;
   }
 
+  const curPanel = (rows) => {
+    rows = rows || [];
+    const by = {};
+    rows.forEach((r) => { const o = by[r.currency] = by[r.currency] || { n: 0, orig: 0, usd: 0 }; o.n += r.n; o.orig += Number(r.orig); o.usd += Number(r.usd); });
+    const tot = rows.reduce((a, r) => a + Number(r.usd), 0);
+    return `<div class="panel" style="margin-top:14px"><div class="panel-head"><h2>Takings by currency &amp; payment type</h2><span class="ph-sub">USD value at the rate used on each sale</span></div>
+      <div class="panel-body tight">${rows.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Currency</th><th>Payment type</th><th class="num">Payments</th><th class="num">Amount (in currency)</th><th class="num">USD value</th><th class="num">Share</th></tr></thead><tbody>
+      ${Object.keys(by).map((c) => `<tr style="font-weight:700"><td>${esc(c)}</td><td>All types</td><td class="num">${by[c].n}</td><td class="num">${by[c].orig.toFixed(2)} ${esc(c)}</td><td class="num">${by[c].usd.toFixed(2)}</td><td class="num">${(tot ? by[c].usd / tot * 100 : 0).toFixed(1)}%</td></tr>`).join('')}
+      ${rows.map((r) => `<tr><td style="color:var(--text-dim)">${esc(r.currency)}</td><td>${esc(r.method)}</td><td class="num">${r.n}</td><td class="num">${Number(r.orig).toFixed(2)} ${esc(r.currency)}</td><td class="num">${Number(r.usd).toFixed(2)}</td><td class="num">${(tot ? Number(r.usd) / tot * 100 : 0).toFixed(1)}%</td></tr>`).join('')}
+      <tr><td colspan="4"><b>Total (USD)</b></td><td class="num"><b>${tot.toFixed(2)}</b></td><td></td></tr></tbody></table></div>` : '<div class="empty-state">No payments in this period.</div>'}</div></div>`;
+  };
+
   async function viewTurnover(content) {
     const [d, filters] = await Promise.all([api('/api/turnover?' + qs(tv, true)), scopeFilters(tv)]);
     const sym = d.currency_symbol || '$';
@@ -239,6 +251,7 @@
     `;
 
     bindPeriodBar(tv, reload);
+    content.insertAdjacentHTML('beforeend', curPanel(d.currencies));
     $('#tvCsv').addEventListener('click', () => { window.location.href = '/api/turnover/export.csv?' + qs(tv, true); });
     const tbtn = $('#tvTargets');
     if (tbtn) tbtn.addEventListener('click', () => openTargets(d.from.slice(0, 7), sym, reload));
@@ -583,6 +596,7 @@
       </table></div></div>`;
 
     bindPeriodBar(ex, reload);
+    content.insertAdjacentHTML('beforeend', curPanel(pl.currencies));
     $('#exAdd').addEventListener('click', () => openExpenseForm(meta, prem, reload));
     $$('[data-rm]', content).forEach((b) => b.addEventListener('click', async () => {
       if (!window.confirm('Remove this expense? It stays in the audit trail.')) return;
