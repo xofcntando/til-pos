@@ -183,3 +183,37 @@ html[data-ui="beta"] .beta-search { display: flex; align-items: center; gap: 8px
 html[data-ui="beta"] .beta-chips { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
 .beta-chip { padding: 8px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--panel-2); border: 1px solid var(--line); color: var(--text-dim); }
 .beta-chip:hover { border-color: var(--brand); color: var(--text); }
+
+/* ======================= v7 beta: whole-app coverage ======================= */
+/* Login */
+html[data-ui="beta"] .login-aside {
+  background:
+    radial-gradient(700px 400px at 20% 0%, var(--brand-glow), transparent 65%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-2) 92%, transparent), var(--bg));
+}
+html[data-ui="beta"] .aside-headline span { background: linear-gradient(135deg, var(--brand), var(--brand-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-ui="beta"] .login-card { padding: 26px; background: color-mix(in srgb, var(--panel) 88%, transparent); backdrop-filter: blur(12px); border: 1px solid var(--line); }
+html[data-ui="beta"] .login-tab { border-radius: 12px; }
+html[data-ui="beta"] .login-tab.active { box-shadow: 0 6px 18px var(--brand-glow); }
+html[data-ui="beta"] .keypad button { border-radius: 14px; min-height: 56px; font-size: 20px; }
+.beta-demo-hint { display: none; }
+html[data-ui="beta"] .beta-demo-hint {
+  display: block; margin-top: 14px; padding: 10px 12px; border-radius: 12px; font-size: 12px; line-height: 1.5;
+  color: var(--text-dim); background: var(--panel-2); border: 1px dashed var(--brand);
+}
+.beta-demo-hint b { color: var(--text); }
+
+/* Kitchen display */
+html[data-ui="beta"] .kticket { border-radius: var(--radius-beta); box-shadow: var(--beta-card); transition: transform .15s ease; }
+html[data-ui="beta"] .kticket:hover { transform: translateY(-2px); }
+html[data-ui="beta"] .kticket .kt-actions .btn { min-height: 48px; font-size: 15px; }
+
+/* Back-office modals, toasts, badges, tabs */
+html[data-ui="beta"] .modal-backdrop { backdrop-filter: blur(8px); }
+html[data-ui="beta"] .modal-close { border-radius: 10px; }
+html[data-ui="beta"] .toast { border-radius: 14px; box-shadow: var(--shadow); backdrop-filter: blur(10px); }
+html[data-ui="beta"] .bo-nav-sep { letter-spacing: .14em; margin-top: 14px; }
+html[data-ui="beta"] #backofficeLogin .bo-card { border-radius: 20px; box-shadow: var(--shadow); }
+html[data-ui="beta"] .chip, html[data-ui="beta"] .badge, html[data-ui="beta"] .pill { border-radius: 999px; }
+html[data-ui="beta"] .theme-menu { border-radius: 14px; box-shadow: var(--shadow); }
+html[data-ui="beta"] th { letter-spacing: .08em; }
