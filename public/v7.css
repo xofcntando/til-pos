@@ -1,0 +1,185 @@
+/* ==========================================================================
+   TIL v7 BETA UI - opt-in visual layer. Scoped to html[data-ui="beta"], so
+   switching to Classic (footer pill / Ctrl+K "Switch to Classic UI") restores
+   the v6 look exactly. No markup or logic is changed by this file.
+   ========================================================================== */
+
+html[data-ui="beta"] {
+  --radius-beta: 16px;
+  --beta-ring: 0 0 0 3px var(--brand-glow);
+  --beta-card: 0 1px 0 rgba(255,255,255,.04) inset, 0 10px 30px rgba(0,0,0,.28);
+}
+html[data-ui="beta"][data-theme="daylight"] {
+  --beta-card: 0 1px 0 rgba(255,255,255,.8) inset, 0 8px 24px rgba(30,45,70,.10);
+}
+
+/* Atmosphere */
+html[data-ui="beta"] body {
+  background:
+    radial-gradient(1100px 520px at 12% -10%, var(--brand-glow), transparent 60%),
+    radial-gradient(900px 480px at 100% 0%, rgba(56,189,248,.07), transparent 60%),
+    var(--bg);
+  background-attachment: fixed;
+  font-feature-settings: "cv11", "ss01", "tnum";
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Surfaces */
+html[data-ui="beta"] .panel,
+html[data-ui="beta"] .kpi,
+html[data-ui="beta"] .modal,
+html[data-ui="beta"] .login-card {
+  border-radius: var(--radius-beta);
+  box-shadow: var(--beta-card);
+  border-color: color-mix(in srgb, var(--line) 70%, transparent);
+}
+html[data-ui="beta"] .panel,
+html[data-ui="beta"] .kpi {
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(10px) saturate(1.2);
+}
+html[data-ui="beta"] .kpi { transition: transform .18s ease, box-shadow .18s ease; }
+html[data-ui="beta"] .kpi:hover { transform: translateY(-2px); }
+html[data-ui="beta"] .kpi .k-value { letter-spacing: -.035em; }
+html[data-ui="beta"] .panel-head { border-bottom-color: color-mix(in srgb, var(--line) 50%, transparent); }
+
+/* Back-office chrome */
+html[data-ui="beta"] .bo-sidebar {
+  background: color-mix(in srgb, var(--bg-2) 80%, transparent);
+  backdrop-filter: blur(14px);
+  border-right-color: color-mix(in srgb, var(--line) 55%, transparent);
+}
+html[data-ui="beta"] .bo-nav-item { border-radius: 12px; transition: background .15s, color .15s, transform .15s; }
+html[data-ui="beta"] .bo-nav-item:hover { transform: translateX(2px); }
+html[data-ui="beta"] .bo-nav-item.active {
+  box-shadow: inset 3px 0 0 var(--brand), 0 6px 18px var(--brand-glow);
+}
+html[data-ui="beta"] .bo-topbar {
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+  backdrop-filter: blur(14px) saturate(1.3);
+  position: sticky; top: 0; z-index: 20;
+}
+html[data-ui="beta"] .bo-topbar h1 { font-size: 18px; letter-spacing: -.02em; }
+
+/* Controls */
+html[data-ui="beta"] .btn { border-radius: 12px; }
+html[data-ui="beta"] .btn-primary {
+  box-shadow: 0 8px 22px var(--brand-glow), 0 1px 0 rgba(255,255,255,.25) inset;
+}
+html[data-ui="beta"] .btn-primary:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.08); }
+html[data-ui="beta"] .input,
+html[data-ui="beta"] select,
+html[data-ui="beta"] textarea { border-radius: 12px; transition: border-color .15s, box-shadow .15s; }
+html[data-ui="beta"] .input:focus,
+html[data-ui="beta"] select:focus,
+html[data-ui="beta"] textarea:focus { outline: none; border-color: var(--brand); box-shadow: var(--beta-ring); }
+html[data-ui="beta"] :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+
+/* Till: category tabs + menu tiles */
+html[data-ui="beta"] .cat-tab { padding: 9px 17px; font-weight: 700; }
+html[data-ui="beta"] .menu-grid > * {
+  border-radius: var(--radius-beta);
+  transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease;
+}
+html[data-ui="beta"] .menu-grid > *:hover { transform: translateY(-2px); box-shadow: 0 12px 28px rgba(0,0,0,.28), 0 0 0 1px var(--brand); }
+html[data-ui="beta"] .menu-grid > *:active { transform: scale(.98); }
+
+/* Tables */
+html[data-ui="beta"] table tbody tr { transition: background .12s; }
+html[data-ui="beta"] table tbody tr:hover { background: color-mix(in srgb, var(--brand) 6%, transparent); }
+
+/* Scrollbars */
+html[data-ui="beta"] * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+
+/* Motion (respect user preference) */
+@keyframes betaRise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+html[data-ui="beta"] .bo-main > *:not(.bo-topbar),
+html[data-ui="beta"] .modal { animation: betaRise .28s ease both; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-ui="beta"] *, html[data-ui="beta"] *::before { animation: none !important; transition: none !important; }
+}
+
+/* ---------------- Beta chrome: badge, pill, command palette ---------------- */
+.beta-badge {
+  display: none; align-items: center; gap: 5px;
+  font-size: 9.5px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase;
+  padding: 3px 7px; border-radius: 999px; margin-left: 8px; vertical-align: middle;
+  background: linear-gradient(135deg, var(--brand), var(--brand-2)); color: var(--on-brand);
+}
+html[data-ui="beta"] .beta-badge { display: inline-flex; }
+
+.beta-pill {
+  position: fixed; left: 14px; bottom: 14px; z-index: 900;
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 650;
+  background: color-mix(in srgb, var(--panel) 90%, transparent); color: var(--text-dim);
+  border: 1px solid var(--line); backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0,0,0,.3); cursor: pointer;
+}
+.beta-pill:hover { color: var(--text); border-color: var(--brand); }
+.beta-pill kbd, .beta-pal kbd {
+  font: 600 10px/1 var(--mono, monospace); padding: 3px 5px; border-radius: 5px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text-dim);
+}
+
+.beta-pal { position: fixed; inset: 0; z-index: 2000; display: none; align-items: flex-start; justify-content: center; padding-top: 14vh; background: var(--overlay); backdrop-filter: blur(6px); }
+.beta-pal.open { display: flex; }
+.beta-pal-box {
+  width: min(560px, 92vw); border-radius: 18px; overflow: hidden;
+  background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow);
+  animation: betaRise .18s ease both;
+}
+.beta-pal-input {
+  width: 100%; padding: 16px 18px; font-size: 15px; background: transparent; color: var(--text);
+  border: 0; border-bottom: 1px solid var(--line); outline: none;
+}
+.beta-pal-list { max-height: 50vh; overflow-y: auto; padding: 6px; }
+.beta-pal-item {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  padding: 10px 12px; border-radius: 10px; color: var(--text-dim); font-size: 13.5px; font-weight: 600;
+}
+.beta-pal-item .ni { width: 20px; text-align: center; opacity: .8; }
+.beta-pal-item.sel, .beta-pal-item:hover { background: var(--panel-2); color: var(--text); box-shadow: inset 3px 0 0 var(--brand); }
+.beta-pal-empty { padding: 18px; color: var(--text-faint); font-size: 13px; text-align: center; }
+.beta-pal-foot { display: flex; gap: 14px; padding: 9px 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-faint); }
+@media (max-width: 760px) { .beta-pill kbd { display: none; } }
+
+/* ======================= v7 beta: easy POS additions ======================= */
+/* Logo + BETA mark on every screen header */
+html[data-ui="beta"] .tb-mark-img { width: 44px; height: 44px; border-radius: 12px; box-shadow: 0 6px 18px var(--brand-glow); }
+html[data-ui="beta"] .brand-mark-img { width: 64px; height: 64px; border-radius: 16px; box-shadow: 0 10px 28px var(--brand-glow); }
+html[data-ui="beta"] .boot-logo { filter: drop-shadow(0 10px 30px var(--brand-glow)); }
+html[data-ui="beta"] .bo-side-brand img { width: 40px; height: 40px; border-radius: 11px; }
+html[data-ui="beta"] .topbar .tb-title { font-size: 16px; }
+.beta-logo-mark { display: none; }
+html[data-ui="beta"] .beta-logo-mark {
+  display: inline-block; margin-left: 8px; font-size: 9px; font-weight: 800; letter-spacing: .12em;
+  padding: 2px 6px; border-radius: 999px; vertical-align: middle;
+  background: linear-gradient(135deg, var(--brand), var(--brand-2)); color: var(--on-brand);
+}
+/* Faint logo watermark behind the till menu */
+html[data-ui="beta"] .menu-pane { position: relative; }
+html[data-ui="beta"] .menu-pane::after {
+  content: ""; position: absolute; right: 18px; bottom: 14px; width: 120px; height: 120px;
+  background: url(/logo.svg) center/contain no-repeat; opacity: .06; pointer-events: none;
+}
+
+/* Touch-friendly till */
+html[data-ui="beta"] .menu-grid { grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 12px; }
+html[data-ui="beta"] .menu-card { min-height: 104px; padding: 14px; }
+html[data-ui="beta"] .menu-card .mc-name { font-size: 15px; }
+html[data-ui="beta"] .menu-card .mc-price { font-size: 16px; }
+html[data-ui="beta"] .topbar .btn-sm { padding: 10px 14px; font-size: 13px; }
+html[data-ui="beta"] #payBtn { min-height: 58px; font-size: 18px; letter-spacing: .02em; }
+html[data-ui="beta"] .sum-row.total { font-size: 22px; }
+html[data-ui="beta"] .cart-items button { min-width: 38px; min-height: 38px; }
+
+/* Search + quick discount */
+.beta-search { display: none; }
+html[data-ui="beta"] .beta-search { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.beta-search .input { flex: 1; font-size: 15px; padding: 12px 14px; }
+.beta-search kbd { font: 600 10px/1 var(--mono, monospace); padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line); color: var(--text-faint); }
+.beta-chips { display: none; }
+html[data-ui="beta"] .beta-chips { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.beta-chip { padding: 8px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--panel-2); border: 1px solid var(--line); color: var(--text-dim); }
+.beta-chip:hover { border-color: var(--brand); color: var(--text); }
