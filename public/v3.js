@@ -1187,6 +1187,8 @@
             <input class="input" id="setLoyalty" type="number" min="0" step="0.5" value="${Number(p.loyalty_rate) || 0}" /></div>
           <div class="field"><label>Receipt footer</label>
             <input class="input" id="setFooter" value="${esc(p.receipt_footer || '')}" placeholder="Thank you \u2014 come again" /></div>
+          <div class="field"><label>VAT / Tax number (prints TAX INVOICE)</label>
+            <input class="input" id="setTaxNo" maxlength="40" value="${esc(p.tax_number || '')}" placeholder="e.g. 10012345" /></div>
         </div>
 
         <div style="margin-top:14px">
@@ -1229,6 +1231,7 @@
             table_count: Number($('#setTables').value),
             loyalty_rate: Number($('#setLoyalty').value),
             receipt_footer: $('#setFooter').value,
+            tax_number: $('#setTaxNo').value,
             order_types: orderTypes
           }
         });

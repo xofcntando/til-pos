@@ -984,6 +984,10 @@ app.patch('/api/manage/premises/:id', requireAdmin, (req, res) => {
     b.manager_note !== undefined ? (String(b.manager_note).trim() || null) : p.manager_note,
     id
   );
+  if (b.tax_number !== undefined) {
+    db.prepare('UPDATE premises SET tax_number = ? WHERE id = ?')
+      .run(String(b.tax_number).trim().slice(0, 40) || null, id);
+  }
   audit(req.user, 'PREMISES_UPDATE', `${p.code} updated`, undefined, id);
   res.json({ premises: db.prepare('SELECT * FROM premises WHERE id = ?').get(id) });
 });
@@ -1213,119 +1217,18 @@ app.get('/api/invoice/:token', (req, res) => {
   res.json(data);
 });
 
+const invoiceView = require('./invoice');
+invoiceView.ensureColumns(db);
+
 app.get('/invoice/:token', (req, res) => {
   const data = loadInvoice(req.params.token);
   if (!data) return res.status(404).send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:40px"><h1>404</h1><p>Invoice not found.</p></body>');
-
-  const { order, items, premises, operator, payments, customer, brand } = data;
-  const bc = brand || { name: premises.brand, color: '#111111', text_color: '#ffffff', receipt_style: 'bold' };
-  const bstyle = ['bold', 'classic', 'minimal'].includes(bc.receipt_style) ? bc.receipt_style : 'bold';
-  const e = (s) => String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const sym = premises.currency_symbol || '$';
-  const m = (n) => sym + (Number(n) || 0).toFixed(2);
-  const when = new Date(order.created_at).toLocaleString('en-GB');
-  const auto = req.query.auto === '1';
-  const typeLabel = (order.order_type || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  const tenders = (payments && payments.length) ? payments : null;
-
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(`<!DOCTYPE html>
-<html lang="en"><head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Invoice ${e(order.ref)} · ${e(premises.name)}</title>
-<style>
-  :root { --bc: ${e(bc.color)}; --bt: ${e(bc.text_color)}; }
-  @page { size: 80mm auto; margin: 4mm; }
-  * { box-sizing: border-box; }
-  body { margin:0; padding:16px; background:#f3f4f6; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
-  .receipt { width: 72mm; margin: 0 auto; background:#fff; color:#000; padding: 8mm 5mm; box-shadow: 0 6px 24px rgba(0,0,0,.14); }
-  h1 { font-size: 15px; margin: 0 0 2px; text-align:center; letter-spacing:.06em; }
-  .sub { text-align:center; font-size: 10px; margin-bottom: 10px; }
-  .rule { border-top: 1px dashed #000; margin: 8px 0; }
-  .row { display:flex; justify-content:space-between; font-size: 10.5px; line-height:1.55; gap:8px; }
-  .row.b { font-weight: 700; }
-  .row span:last-child { text-align:right; }
-  .item { margin-bottom: 3px; }
-  .item .n { font-size: 10.5px; }
-  .item .d { display:flex; justify-content:space-between; font-size: 10px; padding-left: 8px; }
-  .total { display:flex; justify-content:space-between; font-size: 13px; font-weight: 700; margin-top: 4px; }
-  .foot { text-align:center; font-size: 9px; margin-top: 12px; line-height:1.6; white-space:pre-line; }
-  .barcode { text-align:center; font-size: 9px; letter-spacing: .18em; margin-top: 8px; }
-  .tag { display:inline-block; border:1px solid #000; border-radius:3px; padding:0 4px; font-size:9px; }
-  .toolbar { max-width: 72mm; margin: 0 auto 14px; display:flex; gap:8px; }
-  .brandhead { text-align:center; margin: -8mm -5mm 10px; padding: 7mm 5mm 6mm; }
-  .brandhead .bn { font-size: 19px; font-weight: 800; letter-spacing:.08em; text-transform: uppercase; line-height:1.15; }
-  .brandhead .bt { font-size: 9.5px; margin-top: 3px; letter-spacing:.04em; }
-  .brand-bold .brandhead { background: var(--bc); color: var(--bt); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .brand-classic .brandhead { margin: 0 0 10px; padding: 0 0 8px; border-bottom: 3px double var(--bc); color: var(--bc); }
-  .brand-minimal .brandhead { margin: 0 0 8px; padding: 0; color: var(--bc); }
-  .brand-minimal .brandhead .bn { font-size: 15px; }
-  .receipt h1 { font-size: 12px; font-weight: 600; }
-  .toolbar button { flex:1; padding: 10px; border:0; border-radius: 8px; background:var(--bc, #111827); color:var(--bt, #fff); font-size: 13px; font-weight:600; cursor:pointer; }
-  .blogo { height:38px; max-width:140px; object-fit:contain; display:block; margin:0 auto 4px; }
-  .toolbar button.alt { background:#e5e7eb; color:#111827; }
-  @media print { .receipt.brand-bold { padding-top: 0; } .receipt.brand-bold .brandhead { margin-top: 0; } }
-  @media print {
-    body { background:#fff; padding:0; }
-    .toolbar { display:none; }
-    .receipt { box-shadow:none; width:auto; padding:0; }
-  }
-</style>
-</head><body>
-<div class="toolbar">
-  <button onclick="window.print()">Print</button>
-  <button class="alt" onclick="window.close()">Close</button>
-</div>
-<div class="receipt brand-${bstyle}">
-  <div class="brandhead">
-    <img class="blogo" src="${e(bc.logo || '/logo.svg')}" alt="" />
-    <div class="bn">${e(bc.name || premises.brand)}</div>
-    ${bc.tagline ? `<div class="bt">${e(bc.tagline)}</div>` : ''}
-  </div>
-  <h1>${e(premises.name).toUpperCase()}</h1>
-  <div class="sub">${premises.city ? e(premises.city) : ''}</div>
-  ${premises.address ? `<div class="sub">${e(premises.address)}</div>` : ''}
-  ${premises.phone ? `<div class="sub">Tel ${e(premises.phone)}</div>` : ''}
-  ${premises.tax_number ? `<div class="sub">VAT ${e(premises.tax_number)}</div>` : ''}
-  <div class="rule"></div>
-  <div class="row"><span>Invoice</span><span>${e(order.ref)}</span></div>
-  <div class="row"><span>Date</span><span>${e(when)}</span></div>
-  <div class="row"><span>Served by</span><span>${e(operator ? operator.full_name : '—')}</span></div>
-  ${typeLabel ? `<div class="row"><span>Type</span><span>${e(typeLabel)}</span></div>` : ''}
-  ${order.table_no ? `<div class="row"><span>Table</span><span>${e(order.table_no)}</span></div>` : ''}
-  ${customer ? `<div class="row"><span>Customer</span><span>${e(customer.name)}</span></div>` : ''}
-  <div class="row"><span>Payment</span><span>${e(String(order.payment_method || '').toUpperCase())}</span></div>
-  ${order.status === 'void' ? '<div class="row b"><span>** VOIDED **</span><span></span></div>' : ''}
-  ${order.refunded ? `<div class="row b"><span>** REFUNDED ${m(order.refunded)} **</span><span></span></div>` : ''}
-  <div class="rule"></div>
-  ${items.map((i) => `
-    <div class="item">
-      <div class="n">${e(i.name)}</div>
-      <div class="d"><span>${i.qty} × ${m(i.unit_price)}</span><span>${m(i.line_total)}</span></div>
-    </div>`).join('')}
-  <div class="rule"></div>
-  <div class="row"><span>Subtotal</span><span>${m(order.subtotal)}</span></div>
-  ${order.discount > 0 ? `<div class="row"><span>Discount${order.promo_code ? ' (' + e(order.promo_code) + ')' : ''}</span><span>-${m(order.discount)}</span></div>` : ''}
-  ${order.service_charge > 0 ? `<div class="row"><span>Service charge</span><span>${m(order.service_charge)}</span></div>` : ''}
-  ${order.delivery_fee > 0 ? `<div class="row"><span>Delivery</span><span>${m(order.delivery_fee)}</span></div>` : ''}
-  ${order.tax_amount > 0 ? `<div class="row"><span>${premises.tax_inclusive ? 'VAT (incl.)' : 'VAT'}</span><span>${m(order.tax_amount)}</span></div>` : ''}
-  <div class="total"><span>TOTAL</span><span>${m(order.total)}</span></div>
-  ${tenders ? tenders.map((p) => `<div class="row" style="margin-top:2px"><span>${e(String(p.method).toUpperCase())}</span><span>${m(p.amount)}</span></div>`).join('')
-    : (order.payment_method === 'cash' ? `
-    <div class="row" style="margin-top:4px"><span>Tendered</span><span>${m(order.tendered)}</span></div>
-    <div class="row"><span>Change</span><span>${m(order.change_due)}</span></div>` : '')}
-  ${order.change_due > 0 ? `<div class="row"><span>Change</span><span>${m(order.change_due)}</span></div>` : ''}
-  ${order.loyalty_earned > 0 ? `<div class="row"><span>Points earned</span><span>+${order.loyalty_earned}</span></div>` : ''}
-  ${order.loyalty_redeemed > 0 ? `<div class="row"><span>Points redeemed</span><span>-${order.loyalty_redeemed}</span></div>` : ''}
-  <div class="rule"></div>
-  <div class="foot">${e(premises.receipt_footer || bc.receipt_footer || 'Thank you for your business.\nKeep this invoice for any queries.')}
-    <br><br>Ntando Till · Till Operator System<br>NK-Mods x Ntandomods</div>
-  <div class="barcode">${e(order.ref)}</div>
-</div>
-${auto ? '<script src="/po-print.js"></script>' : ''}
-</body></html>`);
+  res.send(invoiceView.render(data, {
+    format: String(req.query.format || '').toLowerCase(),
+    auto: req.query.auto === '1',
+    token: req.params.token
+  }));
 });
 
 /* ================================================================== */
