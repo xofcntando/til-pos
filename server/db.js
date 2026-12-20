@@ -267,4 +267,7 @@ try {
   console.error('[til] audit chain backfill failed:', e.message);
 }
 
+/* One demo login (Demo Store / Demo Operator / PIN 1234). DEMO_LOGIN=off disables it. */
+try { require('./demo').ensureDemo(db); } catch (e) { console.error('[til] demo login failed:', e.message); }
+
 module.exports = { db, DB_PATH, MENU_TEMPLATES, BRANDS, SCHEMA_VERSION };

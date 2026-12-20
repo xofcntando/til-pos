@@ -171,3 +171,22 @@
   function tick() { marks(); setupSearch(); setupChips(); }
   tick(); setInterval(tick, 1500);
 })();
+
+/* ---------- v7 beta: demo login hint on the sign-in screen ---------- */
+(function () {
+  'use strict';
+  var done = false;
+  function hint() {
+    if (done) return;
+    var card = document.querySelector('.login-card');
+    if (!card || card.offsetParent === null || card.querySelector('.beta-demo-hint')) return;
+    done = true;
+    fetch('/api/premises').then(function (r) { return r.json(); }).then(function (list) {
+      if (!Array.isArray(list) || !list.some(function (p) { return p.code === 'DEMO'; })) return;
+      var d = document.createElement('div'); d.className = 'beta-demo-hint';
+      d.innerHTML = '<b>Demo login</b> - choose <b>Demo Store</b>, then <b>Demo Operator</b>, PIN <b>1234</b>. Demo data only.';
+      card.appendChild(d);
+    }).catch(function () { done = false; });
+  }
+  setInterval(hint, 1500);
+})();
