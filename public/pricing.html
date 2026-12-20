@@ -1,0 +1,60 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ntando Till - Pricing</title><meta name="description" content="Simple per-till pricing for the Ntando Till point-of-sale system.">
+<link rel="icon" href="/logo.svg">
+<style>
+:root{--bg:#0b0e13;--panel:#141923;--line:#232b3a;--text:#e8ecf2;--dim:#93a1b5;--brand:#ff7a18;--brand2:#ffb02e}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(900px 480px at 15% -10%,rgba(255,122,24,.22),transparent 60%),var(--bg);color:var(--text);font:16px/1.55 Inter,system-ui,sans-serif}
+main{max-width:1060px;margin:0 auto;padding:36px 20px 70px}
+header{display:flex;align-items:center;gap:12px}header img{width:48px;height:48px;border-radius:12px}header b{letter-spacing:.08em}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.1;margin:34px 0 10px;letter-spacing:-.02em}
+h1 span{background:linear-gradient(135deg,var(--brand),var(--brand2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{color:var(--dim);max-width:640px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:30px}
+.plan{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px;display:flex;flex-direction:column}
+.plan.hl{border-color:var(--brand);box-shadow:0 14px 40px rgba(255,122,24,.2)}
+.plan h2{margin:0;font-size:20px}.tag{color:var(--dim);font-size:13.5px;margin-bottom:14px}
+.price{font-size:40px;font-weight:800;letter-spacing:-.03em}.price small{font-size:13px;font-weight:500;color:var(--dim);letter-spacing:0}
+ul{list-style:none;padding:0;margin:18px 0 22px;flex:1}li{padding:6px 0 6px 24px;position:relative;font-size:14.5px}
+li::before{content:"";position:absolute;left:2px;top:12px;width:12px;height:7px;border-left:2.5px solid var(--brand);border-bottom:2.5px solid var(--brand);transform:rotate(-45deg)}
+.btn{display:block;text-align:center;text-decoration:none;font-weight:700;padding:13px;border-radius:12px;background:linear-gradient(135deg,var(--brand),var(--brand2));color:#1a1005}
+.btn.alt{background:#1c2431;color:var(--text);border:1px solid var(--line)}
+.note{color:var(--dim);font-size:13.5px;margin-top:18px}
+h3{margin:44px 0 10px}details{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:8px}
+summary{cursor:pointer;font-weight:600}details p{color:var(--dim);margin:8px 0 0}
+.cta{margin-top:40px;text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:28px}
+.cta .row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:14px}.cta .btn{display:inline-block;padding:13px 22px}
+</style></head><body><main>
+<header><img src="/logo.svg" alt="Ntando Till"><b>NTANDO TILL</b></header>
+<h1>Every sale counted.<br><span>Priced per till, no surprises.</span></h1>
+<p class="lead">A complete point-of-sale for shops, restaurants and chains: tills, kitchen display, stock, staff, reports and tax invoices in one system.</p>
+<div class="grid" id="plans"></div>
+<p class="note" id="setup"></p>
+<h3>Questions</h3><div id="faq"></div>
+<div class="cta"><h2 style="margin:0">See it running</h2><p class="lead" style="margin:6px auto 0">Open the live demo and sign in as <b>Demo Store</b> / <b>Demo Operator</b> with PIN <b>1234</b>.</p>
+<div class="row"><a class="btn" href="/">Try the live demo</a><span id="contact"></span></div></div>
+</main>
+<script>
+fetch('/pricing.json').then(r=>r.json()).then(function(c){
+  var e=function(s){var d=document.createElement('div');d.textContent=s==null?'':s;return d.innerHTML};
+  var sym=c.currency_symbol||'$', ct=c.contact||{};
+  var link=function(plan){
+    var msg=encodeURIComponent('Hi, I am interested in Ntando Till ('+plan+').');
+    if(ct.whatsapp)return 'https://wa.me/'+String(ct.whatsapp).replace(/\D/g,'')+'?text='+msg;
+    if(ct.email)return 'mailto:'+ct.email+'?subject='+encodeURIComponent('Ntando Till - '+plan)+'&body='+msg;
+    return '/';
+  };
+  document.getElementById('plans').innerHTML=(c.plans||[]).map(function(p){
+    var price=p.price==null?'<div class="price">'+e(p.price_label||'Custom')+'</div>':'<div class="price">'+e(sym)+e(p.price)+' <small>'+e(c.period||'')+'</small></div>';
+    return '<div class="plan'+(p.highlight?' hl':'')+'"><h2>'+e(p.name)+'</h2><div class="tag">'+e(p.tagline)+'</div>'+price+
+      '<ul>'+(p.features||[]).map(function(f){return '<li>'+e(f)+'</li>'}).join('')+'</ul>'+
+      '<a class="btn'+(p.highlight?'':' alt')+'" href="'+link(p.name)+'">'+((ct.whatsapp||ct.email)?(p.price==null?'Talk to us':'Get '+e(p.name)):'Try the demo')+'</a></div>';
+  }).join('');
+  document.getElementById('setup').textContent=c.setup_note||'';
+  document.getElementById('faq').innerHTML=(c.faq||[]).map(function(q){return '<details><summary>'+e(q[0])+'</summary><p>'+e(q[1])+'</p></details>'}).join('');
+  var parts=[];
+  if(ct.whatsapp)parts.push('<a class="btn alt" href="'+link('demo')+'">WhatsApp us</a>');
+  if(ct.email)parts.push('<a class="btn alt" href="mailto:'+e(ct.email)+'">Email sales</a>');
+  if(ct.phone)parts.push('<a class="btn alt" href="tel:'+e(ct.phone)+'">Call '+e(ct.phone)+'</a>');
+  document.getElementById('contact').innerHTML=parts.join(' ');
+});
+</script></body></html>
