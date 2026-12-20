@@ -116,28 +116,28 @@ module.exports = function register(app, ctx) {
   /* BRANDS                                                            */
   /* ================================================================ */
 
-  function brandView(b) {
+  async function brandView(b) {
     return {
       ...b,
       text_color: contrastText(b.color),
-      premises_count: db.prepare('SELECT COUNT(*) AS c FROM premises WHERE brand_id = ?').get(b.id).c,
-      item_count: db.prepare('SELECT COUNT(*) AS c FROM brand_items WHERE brand_id = ?').get(b.id).c
+      premises_count: (await db.prepare('SELECT COUNT(*) AS c FROM premises WHERE brand_id = ?').get(b.id)).c,
+      item_count: (await db.prepare('SELECT COUNT(*) AS c FROM brand_items WHERE brand_id = ?').get(b.id)).c
     };
   }
 
   // Public: what the login screen shows. Only active brands that have a live premises.
-  app.get('/api/brands', (req, res) => {
-    const rows = db.prepare(
+  app.get('/api/brands', async (req, res) => {
+    const rows = await db.prepare(
       `SELECT b.id, b.name, b.color, b.tagline, b.logo FROM brands b
        WHERE b.active = 1 AND EXISTS (SELECT 1 FROM premises p WHERE p.brand_id = b.id AND p.active = 1)
        ORDER BY b.name`).all();
     res.json(rows);
   });
 
-  app.get('/api/manage/brands', requireBackOffice, (req, res) => {
+  app.get('/api/manage/brands', requireBackOffice, async (req, res) => {
     const all = req.query.all === '1' && req.user.role === 'admin';
-    const rows = db.prepare(`SELECT * FROM brands ${all ? '' : 'WHERE active = 1'} ORDER BY name`).all();
-    res.json(rows.map(brandView));
+    const rows = await db.prepare(`SELECT * FROM brands ${all ? '' : 'WHERE active = 1'} ORDER BY name`).all();
+    res.json(await Promise.all(rows.map((b) => brandView(b))));
   });
 
   function readBrandBody(b, existing) {
@@ -174,58 +174,58 @@ module.exports = function register(app, ctx) {
     receipt_style: 'bold', receipt_footer: null, active: 1
   };
 
-  app.post('/api/manage/brands', requireAdmin, (req, res) => {
+  app.post('/api/manage/brands', requireAdmin, async (req, res) => {
     const v = readBrandBody(req.body || {}, BLANK_BRAND);
     if (v.error) return fail(res, 400, v.error);
-    if (db.prepare('SELECT id FROM brands WHERE name = ? COLLATE NOCASE').get(v.name)) {
+    if (await db.prepare('SELECT id FROM brands WHERE LOWER(name) = LOWER(?)').get(v.name)) {
       return fail(res, 409, 'A brand with that name already exists');
     }
-    const id = db.prepare(
+    const id = (await db.prepare(
       `INSERT INTO brands (name, business_type, color, tagline, receipt_style, receipt_footer,
         active, created_by, created_at, logo) VALUES (?,?,?,?,?,?,?,?,?,?)`
     ).run(v.name, v.business_type, v.color, v.tagline, v.receipt_style, v.receipt_footer,
-      v.active, req.user.id, nowISO(), v.logo).lastInsertRowid;
+      v.active, req.user.id, nowISO(), v.logo)).lastInsertRowid;
 
     // Optional starter menu written together with the brand.
     if (Array.isArray(req.body.items) && req.body.items.length) {
-      insertItems(id, req.body.items);
+      await insertItems(id, req.body.items);
     }
-    audit(req.user, 'BRAND_CREATE', v.name, undefined, null);
-    res.json({ brand: brandView(db.prepare('SELECT * FROM brands WHERE id = ?').get(id)) });
+    await audit(req.user, 'BRAND_CREATE', v.name, undefined, null);
+    res.json({ brand: await brandView(await db.prepare('SELECT * FROM brands WHERE id = ?').get(id)) });
   });
 
-  app.patch('/api/manage/brands/:id', requireAdmin, (req, res) => {
+  app.patch('/api/manage/brands/:id', requireAdmin, async (req, res) => {
     const id = Number(req.params.id);
-    const cur = db.prepare('SELECT * FROM brands WHERE id = ?').get(id);
+    const cur = await db.prepare('SELECT * FROM brands WHERE id = ?').get(id);
     if (!cur) return fail(res, 404, 'Brand not found');
     const v = readBrandBody(req.body || {}, cur);
     if (v.error) return fail(res, 400, v.error);
-    const dupe = db.prepare('SELECT id FROM brands WHERE name = ? COLLATE NOCASE AND id != ?').get(v.name, id);
+    const dupe = await db.prepare('SELECT id FROM brands WHERE LOWER(name) = LOWER(?) AND id != ?').get(v.name, id);
     if (dupe) return fail(res, 409, 'A brand with that name already exists');
 
-    db.transaction(() => {
-      db.prepare(
+    await db.transaction(async () => {
+      await db.prepare(
         `UPDATE brands SET name=?, business_type=?, color=?, tagline=?, receipt_style=?,
           receipt_footer=?, active=?, updated_at=?, logo=? WHERE id=?`
       ).run(v.name, v.business_type, v.color, v.tagline, v.receipt_style, v.receipt_footer,
         v.active, nowISO(), v.logo, id);
       // premises.brand is a denormalised label kept in step with the brand row.
-      db.prepare('UPDATE premises SET brand = ? WHERE brand_id = ?').run(v.name, id);
+      await db.prepare('UPDATE premises SET brand = ? WHERE brand_id = ?').run(v.name, id);
     })();
-    audit(req.user, 'BRAND_UPDATE', v.name === cur.name ? v.name : `${cur.name} -> ${v.name}`, undefined, null);
-    res.json({ brand: brandView(db.prepare('SELECT * FROM brands WHERE id = ?').get(id)) });
+    await audit(req.user, 'BRAND_UPDATE', v.name === cur.name ? v.name : `${cur.name} -> ${v.name}`, undefined, null);
+    res.json({ brand: await brandView(await db.prepare('SELECT * FROM brands WHERE id = ?').get(id)) });
   });
 
-  app.delete('/api/manage/brands/:id', requireAdmin, (req, res) => {
+  app.delete('/api/manage/brands/:id', requireAdmin, async (req, res) => {
     const id = Number(req.params.id);
-    const cur = db.prepare('SELECT * FROM brands WHERE id = ?').get(id);
+    const cur = await db.prepare('SELECT * FROM brands WHERE id = ?').get(id);
     if (!cur) return fail(res, 404, 'Brand not found');
-    const used = db.prepare('SELECT COUNT(*) AS c FROM premises WHERE brand_id = ?').get(id).c;
+    const used = (await db.prepare('SELECT COUNT(*) AS c FROM premises WHERE brand_id = ?').get(id)).c;
     if (used > 0) {
       return fail(res, 409, `${used} premises still use this brand. Move them to another brand, or deactivate it instead.`);
     }
-    db.prepare('DELETE FROM brands WHERE id = ?').run(id);
-    audit(req.user, 'BRAND_DELETE', cur.name, undefined, null);
+    await db.prepare('DELETE FROM brands WHERE id = ?').run(id);
+    await audit(req.user, 'BRAND_DELETE', cur.name, undefined, null);
     res.json({ ok: true });
   });
 
@@ -242,82 +242,86 @@ module.exports = function register(app, ctx) {
     return { category, name, price: money(price), cost: money(cost) };
   }
 
-  function insertItems(brandId, items) {
+  async function insertItems(brandId, items) {
     const clean = items.map(cleanItem);
     const bad = clean.find((c) => c.error);
     if (bad) throw Object.assign(new Error(bad.error), { status: 400 });
-    let sort = db.prepare('SELECT COALESCE(MAX(sort), -1) AS m FROM brand_items WHERE brand_id = ?').get(brandId).m;
+    let sort = (await db.prepare('SELECT COALESCE(MAX(sort), -1) AS m FROM brand_items WHERE brand_id = ?').get(brandId)).m;
     const ins = db.prepare(
       'INSERT INTO brand_items (brand_id, category, name, price, cost, sort) VALUES (?,?,?,?,?,?)');
-    db.transaction(() => clean.forEach((c) => ins.run(brandId, c.category, c.name, c.price, c.cost, ++sort)))();
+    await db.transaction(async () => {
+      for (const c of clean) {
+        await ins.run(brandId, c.category, c.name, c.price, c.cost, ++sort);
+      }
+    })();
     return clean.length;
   }
 
-  app.get('/api/manage/brands/:id/items', requireBackOffice, (req, res) => {
+  app.get('/api/manage/brands/:id/items', requireBackOffice, async (req, res) => {
     const id = Number(req.params.id);
-    if (!db.prepare('SELECT id FROM brands WHERE id = ?').get(id)) return fail(res, 404, 'Brand not found');
-    res.json(db.prepare('SELECT * FROM brand_items WHERE brand_id = ? ORDER BY category, sort, id').all(id));
+    if (!await db.prepare('SELECT id FROM brands WHERE id = ?').get(id)) return fail(res, 404, 'Brand not found');
+    res.json(await db.prepare('SELECT * FROM brand_items WHERE brand_id = ? ORDER BY category, sort, id').all(id));
   });
 
-  app.post('/api/manage/brands/:id/items', requireAdmin, (req, res) => {
+  app.post('/api/manage/brands/:id/items', requireAdmin, async (req, res) => {
     const id = Number(req.params.id);
-    const brand = db.prepare('SELECT * FROM brands WHERE id = ?').get(id);
+    const brand = await db.prepare('SELECT * FROM brands WHERE id = ?').get(id);
     if (!brand) return fail(res, 404, 'Brand not found');
     const list = Array.isArray(req.body && req.body.items) ? req.body.items : [req.body];
     try {
-      const n = insertItems(id, list);
-      audit(req.user, 'BRAND_MENU_ADD', `${brand.name}: ${n} item(s)`, undefined, null);
+      const n = await insertItems(id, list);
+      await audit(req.user, 'BRAND_MENU_ADD', `${brand.name}: ${n} item(s)`, undefined, null);
       res.json({ added: n });
     } catch (e) {
       fail(res, e.status || 500, e.message);
     }
   });
 
-  app.patch('/api/manage/brands/:id/items/:itemId', requireAdmin, (req, res) => {
-    const it = db.prepare('SELECT * FROM brand_items WHERE id = ? AND brand_id = ?')
+  app.patch('/api/manage/brands/:id/items/:itemId', requireAdmin, async (req, res) => {
+    const it = await db.prepare('SELECT * FROM brand_items WHERE id = ? AND brand_id = ?')
       .get(Number(req.params.itemId), Number(req.params.id));
     if (!it) return fail(res, 404, 'Item not found');
     const merged = { ...it, ...(req.body || {}) };
     const c = cleanItem(merged);
     if (c.error) return fail(res, 400, c.error);
-    db.prepare('UPDATE brand_items SET category=?, name=?, price=?, cost=? WHERE id=?')
+    await db.prepare('UPDATE brand_items SET category=?, name=?, price=?, cost=? WHERE id=?')
       .run(c.category, c.name, c.price, c.cost, it.id);
-    res.json({ item: db.prepare('SELECT * FROM brand_items WHERE id = ?').get(it.id) });
+    res.json({ item: await db.prepare('SELECT * FROM brand_items WHERE id = ?').get(it.id) });
   });
 
-  app.delete('/api/manage/brands/:id/items/:itemId', requireAdmin, (req, res) => {
-    const info = db.prepare('DELETE FROM brand_items WHERE id = ? AND brand_id = ?')
+  app.delete('/api/manage/brands/:id/items/:itemId', requireAdmin, async (req, res) => {
+    const info = await db.prepare('DELETE FROM brand_items WHERE id = ? AND brand_id = ?')
       .run(Number(req.params.itemId), Number(req.params.id));
     if (!info.changes) return fail(res, 404, 'Item not found');
     res.json({ ok: true });
   });
 
   /** Copy any brand menu items a premises is missing onto its till menu. Never overwrites. */
-  app.post('/api/manage/brands/:id/sync', requireAdmin, (req, res) => {
-    const brand = db.prepare('SELECT * FROM brands WHERE id = ?').get(Number(req.params.id));
+  app.post('/api/manage/brands/:id/sync', requireAdmin, async (req, res) => {
+    const brand = await db.prepare('SELECT * FROM brands WHERE id = ?').get(Number(req.params.id));
     if (!brand) return fail(res, 404, 'Brand not found');
     const targets = req.body && req.body.premises_id
-      ? db.prepare('SELECT * FROM premises WHERE id = ? AND brand_id = ?').all(Number(req.body.premises_id), brand.id)
-      : db.prepare('SELECT * FROM premises WHERE brand_id = ?').all(brand.id);
+      ? await db.prepare('SELECT * FROM premises WHERE id = ? AND brand_id = ?').all(Number(req.body.premises_id), brand.id)
+      : await db.prepare('SELECT * FROM premises WHERE brand_id = ?').all(brand.id);
     if (!targets.length) return fail(res, 404, 'No matching premises use this brand');
 
-    const items = db.prepare('SELECT * FROM brand_items WHERE brand_id = ? ORDER BY sort, id').all(brand.id);
+    const items = await db.prepare('SELECT * FROM brand_items WHERE brand_id = ? ORDER BY sort, id').all(brand.id);
     const exists = db.prepare(
-      'SELECT id FROM menu_items WHERE premises_id = ? AND category = ? COLLATE NOCASE AND name = ? COLLATE NOCASE');
+      'SELECT id FROM menu_items WHERE premises_id = ? AND LOWER(category) = LOWER(?) AND LOWER(name) = LOWER(?)');
     const ins = db.prepare(
       'INSERT INTO menu_items (premises_id, category, name, price, cost, sort) VALUES (?,?,?,?,?,?)');
     let added = 0;
-    db.transaction(() => {
+    await db.transaction(async () => {
       for (const p of targets) {
-        let sort = db.prepare('SELECT COALESCE(MAX(sort), -1) AS m FROM menu_items WHERE premises_id = ?').get(p.id).m;
+        let sort = (await db.prepare('SELECT COALESCE(MAX(sort), -1) AS m FROM menu_items WHERE premises_id = ?').get(p.id)).m;
         for (const it of items) {
-          if (exists.get(p.id, it.category, it.name)) continue;
-          ins.run(p.id, it.category, it.name, it.price, it.cost, ++sort);
+          if (await exists.get(p.id, it.category, it.name)) continue;
+          await ins.run(p.id, it.category, it.name, it.price, it.cost, ++sort);
           added++;
         }
       }
     })();
-    audit(req.user, 'BRAND_MENU_SYNC', `${brand.name}: ${added} item(s) to ${targets.length} premises`, undefined, null);
+    await audit(req.user, 'BRAND_MENU_SYNC', `${brand.name}: ${added} item(s) to ${targets.length} premises`, undefined, null);
     res.json({ added, premises: targets.length });
   });
 
@@ -326,22 +330,22 @@ module.exports = function register(app, ctx) {
   /* ================================================================ */
 
   /** Which premises ids a request may look at. */
-  function premisesScope(req) {
+  async function premisesScope(req) {
     const user = req.user;
     if (user.role !== 'admin') return [Number(user.premises_id)];
     const q = req.query;
     if (Number(q.premises_id) > 0) return [Number(q.premises_id)];
     if (Number(q.brand_id) > 0) {
-      return db.prepare('SELECT id FROM premises WHERE brand_id = ?').all(Number(q.brand_id)).map((r) => r.id);
+      return (await db.prepare('SELECT id FROM premises WHERE brand_id = ?').all(Number(q.brand_id))).map((r) => r.id);
     }
-    return db.prepare('SELECT id FROM premises').all().map((r) => r.id);
+    return (await db.prepare('SELECT id FROM premises').all()).map((r) => r.id);
   }
 
   const inList = (ids) => (ids.length ? ids.map(() => '?').join(',') : 'NULL');
-  const currencyBreakdown = (ids, from, to) => {
+  const currencyBreakdown = async (ids, from, to) => {
     if (!ids.length) return [];
     try {
-      return db.prepare(
+      return await db.prepare(
         `SELECT op.method, COALESCE(op.currency,'USD') AS currency, COUNT(*) AS n,
                 COALESCE(SUM(op.orig_amount), SUM(op.amount)) AS orig, SUM(op.amount) AS usd
          FROM order_payments op JOIN orders o ON o.id = op.order_id
@@ -385,39 +389,39 @@ module.exports = function register(app, ctx) {
     };
   }
 
-  function totals(ids, from, to) {
+  async function totals(ids, from, to) {
     if (!ids.length) return shape({ orders: 0, gross: 0, refunds: 0, discounts: 0, service: 0, delivery: 0, tax: 0, tax_refunded: 0, cost: 0 });
-    const row = db.prepare(
+    const row = await db.prepare(
       `SELECT ${SUMS} FROM orders WHERE premises_id IN (${inList(ids)})
        AND biz_date BETWEEN ? AND ? AND status != 'void'`).get(...ids, from, to);
-    const v = db.prepare(
+    const v = await db.prepare(
       `SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM orders
        WHERE premises_id IN (${inList(ids)}) AND biz_date BETWEEN ? AND ? AND status = 'void'`).get(...ids, from, to);
     return shape(row, v);
   }
 
-  function targetFor(ids, from, to) {
+  async function targetFor(ids, from, to) {
     if (!ids.length) return 0;
     const m1 = from.slice(0, 7);
     const m2 = to.slice(0, 7);
-    return r2(db.prepare(
+    return r2((await db.prepare(
       `SELECT COALESCE(SUM(amount),0) AS a FROM turnover_targets
-       WHERE premises_id IN (${inList(ids)}) AND month BETWEEN ? AND ?`).get(...ids, m1, m2).a);
+       WHERE premises_id IN (${inList(ids)}) AND month BETWEEN ? AND ?`).get(...ids, m1, m2)).a);
   }
 
-  app.get('/api/turnover', requireBackOffice, (req, res) => {
+  app.get('/api/turnover', requireBackOffice, async (req, res) => {
     const today = bizDate();
     const pr = resolvePeriod(req.query, today);
-    const ids = premisesScope(req);
+    const ids = await premisesScope(req);
 
-    const current = totals(ids, pr.from, pr.to);
-    const previous = totals(ids, pr.prevFrom, pr.prevTo);
+    const current = await totals(ids, pr.from, pr.to);
+    const previous = await totals(ids, pr.prevFrom, pr.prevTo);
 
     const spanDays = daysBetween(pr.from, pr.to) + 1;
     const byMonth = req.query.group === 'month' || (req.query.group !== 'day' && spanDays > 62);
     const bucket = byMonth ? 'substr(biz_date,1,7)' : 'biz_date';
 
-    const rows = ids.length ? db.prepare(
+    const rows = ids.length ? await db.prepare(
       `SELECT ${bucket} AS bucket, ${SUMS} FROM orders
        WHERE premises_id IN (${inList(ids)}) AND biz_date BETWEEN ? AND ? AND status != 'void'
        GROUP BY bucket ORDER BY bucket`).all(...ids, pr.from, pr.to) : [];
@@ -435,17 +439,17 @@ module.exports = function register(app, ctx) {
     }
 
     // Per premises, with the monthly target where one is set.
-    const byPremises = ids.length ? db.prepare(
+    const byPremises = ids.length ? await Promise.all((await db.prepare(
       `SELECT p.id, p.code, p.name, p.brand, p.currency_symbol, ${SUMS.replace(/\b(total|refunded|discount|service_charge|delivery_fee|tax_amount|cost_total)\b/g, 'o.$1')}
        FROM premises p LEFT JOIN orders o ON o.premises_id = p.id AND o.biz_date BETWEEN ? AND ? AND o.status != 'void'
-       WHERE p.id IN (${inList(ids)}) GROUP BY p.id ORDER BY p.name`).all(pr.from, pr.to, ...ids)
-      .map((r) => {
+       WHERE p.id IN (${inList(ids)}) GROUP BY p.id ORDER BY p.name`).all(pr.from, pr.to, ...ids))
+      .map(async (r) => {
         const t = shape({ ...r, orders: r.orders || 0 });
-        const target = targetFor([r.id], pr.from, pr.to);
+        const target = await targetFor([r.id], pr.from, pr.to);
         return { id: r.id, code: r.code, name: r.name, brand: r.brand, ...t,
           target, target_pct: target ? r2((t.turnover / target) * 100) : null,
           share: current.turnover ? r2((t.turnover / current.turnover) * 100) : 0 };
-      }) : [];
+      })) : [];
 
     // Per brand (administrators see the whole group split by brand).
     const brandMap = new Map();
@@ -458,7 +462,7 @@ module.exports = function register(app, ctx) {
     }
     const byBrand = [...brandMap.values()].sort((a, b) => b.turnover - a.turnover);
 
-    const mix = (col) => ids.length ? db.prepare(
+    const mix = async (col) => ids.length ? await db.prepare(
       `SELECT ${col} AS label, COUNT(*) AS orders, COALESCE(SUM(total - refunded),0) AS amount FROM orders
        WHERE premises_id IN (${inList(ids)}) AND biz_date BETWEEN ? AND ? AND status != 'void'
        GROUP BY ${col} ORDER BY amount DESC`).all(...ids, pr.from, pr.to) : [];
@@ -475,13 +479,13 @@ module.exports = function register(app, ctx) {
       };
     }
 
-    const target = targetFor(ids, pr.from, pr.to);
+    const target = await targetFor(ids, pr.from, pr.to);
     const sym = ids.length === 1
-      ? (db.prepare('SELECT currency_symbol FROM premises WHERE id = ?').get(ids[0]) || {}).currency_symbol || '$'
+      ? (await db.prepare('SELECT currency_symbol FROM premises WHERE id = ?').get(ids[0]) || {}).currency_symbol || '$'
       : '$';
 
     res.json({
-      currencies: currencyBreakdown(ids, pr.from, pr.to),
+      currencies: await currencyBreakdown(ids, pr.from, pr.to),
       period: pr.period, from: pr.from, to: pr.to,
       previous: { from: pr.prevFrom, to: pr.prevTo, ...previous },
       current,
@@ -496,18 +500,18 @@ module.exports = function register(app, ctx) {
       series,
       by_premises: byPremises,
       by_brand: byBrand,
-      by_payment: mix('payment_method'),
-      by_order_type: mix('order_type'),
+      by_payment: await mix('payment_method'),
+      by_order_type: await mix('order_type'),
       scope: req.user.role === 'admin' ? (ids.length === 1 ? 'premises' : 'group') : 'premises',
       currency_symbol: sym,
       today
     });
   });
 
-  app.get('/api/turnover/export.csv', requireBackOffice, (req, res) => {
+  app.get('/api/turnover/export.csv', requireBackOffice, async (req, res) => {
     const pr = resolvePeriod(req.query, bizDate());
-    const ids = premisesScope(req);
-    const rows = ids.length ? db.prepare(
+    const ids = await premisesScope(req);
+    const rows = ids.length ? await db.prepare(
       `SELECT o.biz_date, p.code, p.name, p.brand, ${SUMS.replace(/\b(total|refunded|discount|service_charge|delivery_fee|tax_amount|cost_total)\b/g, 'o.$1')}
        FROM orders o JOIN premises p ON p.id = o.premises_id
        WHERE o.premises_id IN (${inList(ids)}) AND o.biz_date BETWEEN ? AND ? AND o.status != 'void'
@@ -520,7 +524,7 @@ module.exports = function register(app, ctx) {
         s.refunds.toFixed(2), s.net_receipts.toFixed(2), s.vat.toFixed(2), s.turnover.toFixed(2),
         s.discounts.toFixed(2), s.cost.toFixed(2)].join(','));
     }
-    audit(req.user, 'TURNOVER_EXPORT', `${pr.from}..${pr.to}`);
+    await audit(req.user, 'TURNOVER_EXPORT', `${pr.from}..${pr.to}`);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="til-turnover-${pr.from}_${pr.to}.csv"`);
     res.send(out.join('\n'));
@@ -528,17 +532,17 @@ module.exports = function register(app, ctx) {
 
   /* ------------------------------ targets ---------------------------- */
 
-  app.get('/api/turnover/targets', requireBackOffice, (req, res) => {
+  app.get('/api/turnover/targets', requireBackOffice, async (req, res) => {
     const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : bizDate().slice(0, 7);
-    const ids = premisesScope(req);
-    const rows = ids.length ? db.prepare(
+    const ids = await premisesScope(req);
+    const rows = ids.length ? await db.prepare(
       `SELECT p.id AS premises_id, p.code, p.name, COALESCE(t.amount, 0) AS amount
        FROM premises p LEFT JOIN turnover_targets t ON t.premises_id = p.id AND t.month = ?
        WHERE p.id IN (${inList(ids)}) ORDER BY p.name`).all(month, ...ids) : [];
     res.json({ month, targets: rows });
   });
 
-  app.put('/api/turnover/targets', requireBackOffice, (req, res) => {
+  app.put('/api/turnover/targets', requireBackOffice, async (req, res) => {
     const b = req.body || {};
     const pid = Number(b.premises_id);
     const month = String(b.month || '');
@@ -548,18 +552,18 @@ module.exports = function register(app, ctx) {
     if (req.user.role !== 'admin' && Number(req.user.premises_id) !== pid) {
       return fail(res, 403, 'You can only set targets for your own premises');
     }
-    if (!db.prepare('SELECT id FROM premises WHERE id = ?').get(pid)) return fail(res, 404, 'Premises not found');
+    if (!await db.prepare('SELECT id FROM premises WHERE id = ?').get(pid)) return fail(res, 404, 'Premises not found');
     if (amount === 0) {
-      db.prepare('DELETE FROM turnover_targets WHERE premises_id = ? AND month = ?').run(pid, month);
+      await db.prepare('DELETE FROM turnover_targets WHERE premises_id = ? AND month = ?').run(pid, month);
     } else {
-      db.prepare(
+      await db.prepare(
         `INSERT INTO turnover_targets (premises_id, month, amount, updated_by, updated_at)
          VALUES (?,?,?,?,?)
          ON CONFLICT (premises_id, month) DO UPDATE SET amount = excluded.amount,
            updated_by = excluded.updated_by, updated_at = excluded.updated_at`
       ).run(pid, month, money(amount), req.user.id, nowISO());
     }
-    audit(req.user, 'TARGET_SET', `${month} target ${money(amount).toFixed(2)}`, money(amount), pid);
+    await audit(req.user, 'TARGET_SET', `${month} target ${money(amount).toFixed(2)}`, money(amount), pid);
     res.json({ ok: true });
   });
 
@@ -571,10 +575,10 @@ module.exports = function register(app, ctx) {
     res.json({ categories: EXPENSE_CATEGORIES, methods: EXPENSE_METHODS });
   });
 
-  app.get('/api/expenses', requireBackOffice, (req, res) => {
+  app.get('/api/expenses', requireBackOffice, async (req, res) => {
     const pr = resolvePeriod(req.query, bizDate());
-    const ids = premisesScope(req);
-    const rows = ids.length ? db.prepare(
+    const ids = await premisesScope(req);
+    const rows = ids.length ? await db.prepare(
       `SELECT e.*, p.code AS premises_code, p.name AS premises_name, u.full_name AS by_name
        FROM expenses e JOIN premises p ON p.id = e.premises_id LEFT JOIN users u ON u.id = e.created_by
        WHERE e.premises_id IN (${inList(ids)}) AND e.biz_date BETWEEN ? AND ? AND e.voided = 0
@@ -589,7 +593,7 @@ module.exports = function register(app, ctx) {
     });
   });
 
-  function readExpense(b, user, existing) {
+  async function readExpense(b, user, existing) {
     const merged = { ...(existing || {}), ...b };
     const amount = Number(merged.amount);
     if (!Number.isFinite(amount) || amount <= 0) return { error: 'Amount must be greater than zero' };
@@ -598,7 +602,7 @@ module.exports = function register(app, ctx) {
     const date = ISO.test(merged.biz_date || '') ? merged.biz_date : bizDate();
     if (date > addDays(bizDate(), 1)) return { error: 'Expense date cannot be in the future' };
     const pid = user.role === 'admin' ? Number(merged.premises_id) : Number(user.premises_id);
-    if (!pid || !db.prepare('SELECT id FROM premises WHERE id = ?').get(pid)) return { error: 'Choose a premises' };
+    if (!pid || !await db.prepare('SELECT id FROM premises WHERE id = ?').get(pid)) return { error: 'Choose a premises' };
     return {
       premises_id: pid, biz_date: date, category,
       supplier: String(merged.supplier || '').trim().slice(0, 80) || null,
@@ -609,20 +613,20 @@ module.exports = function register(app, ctx) {
     };
   }
 
-  app.post('/api/expenses', requireBackOffice, (req, res) => {
-    const v = readExpense(req.body || {}, req.user);
+  app.post('/api/expenses', requireBackOffice, async (req, res) => {
+    const v = await readExpense(req.body || {}, req.user);
     if (v.error) return fail(res, 400, v.error);
-    const id = db.prepare(
+    const id = (await db.prepare(
       `INSERT INTO expenses (premises_id, biz_date, category, supplier, description, amount,
         payment_method, reference, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`
     ).run(v.premises_id, v.biz_date, v.category, v.supplier, v.description, v.amount,
-      v.payment_method, v.reference, req.user.id, nowISO()).lastInsertRowid;
-    audit(req.user, 'EXPENSE_ADD', `${v.category} ${v.amount.toFixed(2)}${v.supplier ? ' - ' + v.supplier : ''}`, v.amount, v.premises_id);
-    res.json({ expense: db.prepare('SELECT * FROM expenses WHERE id = ?').get(id) });
+      v.payment_method, v.reference, req.user.id, nowISO())).lastInsertRowid;
+    await audit(req.user, 'EXPENSE_ADD', `${v.category} ${v.amount.toFixed(2)}${v.supplier ? ' - ' + v.supplier : ''}`, v.amount, v.premises_id);
+    res.json({ expense: await db.prepare('SELECT * FROM expenses WHERE id = ?').get(id) });
   });
 
-  function loadOwned(req, res) {
-    const e = db.prepare('SELECT * FROM expenses WHERE id = ? AND voided = 0').get(Number(req.params.id));
+  async function loadOwned(req, res) {
+    const e = await db.prepare('SELECT * FROM expenses WHERE id = ? AND voided = 0').get(Number(req.params.id));
     if (!e) { fail(res, 404, 'Expense not found'); return null; }
     if (scopeOf(req.user) !== null && Number(e.premises_id) !== Number(req.user.premises_id)) {
       fail(res, 403, 'That expense belongs to another premises');
@@ -631,40 +635,40 @@ module.exports = function register(app, ctx) {
     return e;
   }
 
-  app.patch('/api/expenses/:id', requireBackOffice, (req, res) => {
-    const e = loadOwned(req, res);
+  app.patch('/api/expenses/:id', requireBackOffice, async (req, res) => {
+    const e = await loadOwned(req, res);
     if (!e) return;
-    const v = readExpense(req.body || {}, req.user, e);
+    const v = await readExpense(req.body || {}, req.user, e);
     if (v.error) return fail(res, 400, v.error);
-    db.prepare(
+    await db.prepare(
       `UPDATE expenses SET premises_id=?, biz_date=?, category=?, supplier=?, description=?, amount=?,
         payment_method=?, reference=? WHERE id=?`
     ).run(v.premises_id, v.biz_date, v.category, v.supplier, v.description, v.amount,
       v.payment_method, v.reference, e.id);
-    audit(req.user, 'EXPENSE_EDIT', `#${e.id} ${v.category} ${v.amount.toFixed(2)}`, v.amount, v.premises_id);
-    res.json({ expense: db.prepare('SELECT * FROM expenses WHERE id = ?').get(e.id) });
+    await audit(req.user, 'EXPENSE_EDIT', `#${e.id} ${v.category} ${v.amount.toFixed(2)}`, v.amount, v.premises_id);
+    res.json({ expense: await db.prepare('SELECT * FROM expenses WHERE id = ?').get(e.id) });
   });
 
   // Soft delete: the row stays for the audit trail but stops counting.
-  app.delete('/api/expenses/:id', requireBackOffice, (req, res) => {
-    const e = loadOwned(req, res);
+  app.delete('/api/expenses/:id', requireBackOffice, async (req, res) => {
+    const e = await loadOwned(req, res);
     if (!e) return;
-    db.prepare('UPDATE expenses SET voided = 1 WHERE id = ?').run(e.id);
-    audit(req.user, 'EXPENSE_VOID', `#${e.id} ${e.category} ${Number(e.amount).toFixed(2)}`, e.amount, e.premises_id);
+    await db.prepare('UPDATE expenses SET voided = 1 WHERE id = ?').run(e.id);
+    await audit(req.user, 'EXPENSE_VOID', `#${e.id} ${e.category} ${Number(e.amount).toFixed(2)}`, e.amount, e.premises_id);
     res.json({ ok: true });
   });
 
-  app.get('/api/profit-loss', requireBackOffice, (req, res) => {
+  app.get('/api/profit-loss', requireBackOffice, async (req, res) => {
     const pr = resolvePeriod(req.query, bizDate());
-    const ids = premisesScope(req);
-    const t = totals(ids, pr.from, pr.to);
-    const prev = totals(ids, pr.prevFrom, pr.prevTo);
-    const exp = (from, to) => ids.length ? db.prepare(
+    const ids = await premisesScope(req);
+    const t = await totals(ids, pr.from, pr.to);
+    const prev = await totals(ids, pr.prevFrom, pr.prevTo);
+    const exp = async (from, to) => ids.length ? (await db.prepare(
       `SELECT COALESCE(SUM(amount),0) AS a FROM expenses
-       WHERE premises_id IN (${inList(ids)}) AND biz_date BETWEEN ? AND ? AND voided = 0`).get(...ids, from, to).a : 0;
-    const expenses = r2(exp(pr.from, pr.to));
-    const prevExpenses = r2(exp(pr.prevFrom, pr.prevTo));
-    const byCategory = ids.length ? db.prepare(
+       WHERE premises_id IN (${inList(ids)}) AND biz_date BETWEEN ? AND ? AND voided = 0`).get(...ids, from, to)).a : 0;
+    const expenses = r2(await exp(pr.from, pr.to));
+    const prevExpenses = r2(await exp(pr.prevFrom, pr.prevTo));
+    const byCategory = ids.length ? await db.prepare(
       `SELECT category AS label, SUM(amount) AS amount FROM expenses
        WHERE premises_id IN (${inList(ids)}) AND biz_date BETWEEN ? AND ? AND voided = 0
        GROUP BY category ORDER BY amount DESC`).all(...ids, pr.from, pr.to) : [];
@@ -672,7 +676,7 @@ module.exports = function register(app, ctx) {
     const profit = r2(t.gross_profit - expenses);
     const prevProfit = r2(prev.gross_profit - prevExpenses);
     res.json({
-      currencies: currencyBreakdown(premisesScope(req), pr.from, pr.to),
+      currencies: await currencyBreakdown(await premisesScope(req), pr.from, pr.to),
       period: pr.period, from: pr.from, to: pr.to,
       turnover: t.turnover, cost_of_sales: t.cost, gross_profit: t.gross_profit,
       gross_margin_pct: t.turnover ? r2((t.gross_profit / t.turnover) * 100) : 0,
@@ -691,12 +695,12 @@ module.exports = function register(app, ctx) {
   /* ================================================================ */
 
   app.get('/api/admin/backup', requireAdmin, async (req, res) => {
-    const file = path.join(os.tmpdir(), `til-backup-${Date.now()}.db`);
+    const file = path.join(os.tmpdir(), `til-backup-${Date.now()}.json`);
     try {
       await db.backup(file);
-      audit(req.user, 'BACKUP_DOWNLOAD', 'Database snapshot downloaded');
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('Content-Disposition', `attachment; filename="til-backup-${bizDate()}.db"`);
+      await audit(req.user, 'BACKUP_DOWNLOAD', 'Database snapshot downloaded');
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', `attachment; filename="til-backup-${bizDate()}.json"`);
       res.sendFile(file, () => fs.unlink(file, () => {}));
     } catch (e) {
       fs.unlink(file, () => {});

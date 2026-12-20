@@ -70,8 +70,8 @@ module.exports = function register(app, ctx) {
 
   const pidNum = (v) => Number(v);
 
-  function premisesRow(id) {
-    return db.prepare('SELECT * FROM premises WHERE id = ?').get(Number(id));
+  async function premisesRow(id) {
+    return await db.prepare('SELECT * FROM premises WHERE id = ?').get(Number(id));
   }
 
   /** Local weekday + minutes-past-midnight in the business timezone. */
@@ -111,10 +111,10 @@ module.exports = function register(app, ctx) {
   /* 2. Forecasting                                                     */
   /* ================================================================== */
 
-  app.get('/api/forecast/demand', requireBackOffice, (req, res) => {
+  app.get('/api/forecast/demand', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, req.query.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
-    const out = forecast.demandForecast(db, pidNum(pid), {
+    const out = await forecast.demandForecast(db, pidNum(pid), {
       horizon: req.query.days,
       lookback: req.query.lookback,
       today: bizDate()
@@ -122,36 +122,36 @@ module.exports = function register(app, ctx) {
     res.json(out);
   });
 
-  app.get('/api/forecast/revenue', requireBackOffice, (req, res) => {
+  app.get('/api/forecast/revenue', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, req.query.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
-    res.json(forecast.revenueForecast(db, pidNum(pid), {
+    res.json(await forecast.revenueForecast(db, pidNum(pid), {
       horizon: req.query.days,
       lookback: req.query.lookback,
       today: bizDate()
     }));
   });
 
-  app.get('/api/forecast/prep-list', requireBackOffice, (req, res) => {
+  app.get('/api/forecast/prep-list', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, req.query.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
-    res.json(forecast.prepList(db, pidNum(pid), {
+    res.json(await forecast.prepList(db, pidNum(pid), {
       date: req.query.date || null,
       today: bizDate()
     }));
   });
 
   /* Group-level roll-up: every premises the caller may see. */
-  app.get('/api/forecast/group', requireBackOffice, (req, res) => {
+  app.get('/api/forecast/group', requireBackOffice, async (req, res) => {
     const scope = scopeOf(req.user);
     const rows = scope === null
-      ? db.prepare('SELECT id, code, name, brand FROM premises WHERE active = 1 ORDER BY name').all()
-      : db.prepare('SELECT id, code, name, brand FROM premises WHERE id = ?').all(scope);
+      ? await db.prepare('SELECT id, code, name, brand FROM premises WHERE active = 1 ORDER BY name').all()
+      : await db.prepare('SELECT id, code, name, brand FROM premises WHERE id = ?').all(scope);
 
     const horizon = Math.max(1, Math.min(30, num(req.query.days, 7)));
     const out = [];
     for (const p of rows) {
-      const f = forecast.revenueForecast(db, p.id, { horizon, lookback: 84, today: bizDate() });
+      const f = await forecast.revenueForecast(db, p.id, { horizon, lookback: 84, today: bizDate() });
       out.push({
         premises_id: p.id, code: p.code, name: p.name, brand: p.brand,
         projected_total: f.projected_total,
@@ -174,10 +174,10 @@ module.exports = function register(app, ctx) {
   /* 3. Risk / anomaly detection                                        */
   /* ================================================================== */
 
-  function scanOne(premisesId, days, persist) {
-    const result = risk.scan(db, premisesId, { days, today: bizDate() });
+  async function scanOne(premisesId, days, persist) {
+    const result = await risk.scan(db, premisesId, { days, today: bizDate() });
     if (persist) {
-      const inserted = risk.persist(db, premisesId, result.events, nowISO());
+      const inserted = await risk.persist(db, premisesId, result.events, nowISO());
       result.inserted = inserted.length;
       for (const e of inserted) {
         events.emit('risk', {
@@ -189,19 +189,19 @@ module.exports = function register(app, ctx) {
     return result;
   }
 
-  app.get('/api/risk/overview', requireBackOffice, (req, res) => {
+  app.get('/api/risk/overview', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, req.query.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
     const days = Math.max(1, Math.min(180, num(req.query.days, 30)));
-    const live = scanOne(pidNum(pid), days, false);
+    const live = await scanOne(pidNum(pid), days, false);
 
-    const open = db.prepare(
+    const open = await db.prepare(
       `SELECT * FROM risk_events WHERE premises_id = ? AND status = 'open'
        ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
                             WHEN 'medium' THEN 2 ELSE 3 END, score DESC LIMIT 200`
     ).all(pidNum(pid));
 
-    const history = db.prepare(
+    const history = await db.prepare(
       `SELECT status, COUNT(*) AS n FROM risk_events WHERE premises_id = ?
        GROUP BY status`
     ).all(pidNum(pid));
@@ -210,55 +210,55 @@ module.exports = function register(app, ctx) {
       ...live,
       open_findings: open,
       history: history.reduce((a, h) => { a[h.status] = h.n; return a; }, {}),
-      threshold: (premisesRow(pidNum(pid)) || {}).risk_threshold || 60
+      threshold: (await premisesRow(pidNum(pid)) || {}).risk_threshold || 60
     });
   });
 
-  app.post('/api/risk/scan', requireBackOffice, (req, res) => {
+  app.post('/api/risk/scan', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, req.body && req.body.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
     const days = Math.max(1, Math.min(180, num(req.body && req.body.days, 30)));
-    const result = scanOne(pidNum(pid), days, true);
-    audit(req.user, 'RISK_SCAN',
+    const result = await scanOne(pidNum(pid), days, true);
+    await audit(req.user, 'RISK_SCAN',
       `${result.events.length} finding(s) over ${days} day(s), ${result.inserted} new`,
       result.summary.value_at_risk, pidNum(pid));
     res.json(result);
   });
 
-  app.get('/api/risk/events', requireBackOffice, (req, res) => {
+  app.get('/api/risk/events', requireBackOffice, async (req, res) => {
     const scope = scopeOf(req.user);
     const s = clause(scope, 'premises_id');
     const status = String(req.query.status || '').trim();
     const extra = status ? ' AND status = ?' : '';
     const params = status ? [...s.params, status] : s.params;
-    res.json(db.prepare(
+    res.json(await db.prepare(
       `SELECT * FROM risk_events WHERE ${s.sql}${extra} ORDER BY at DESC, score DESC LIMIT 300`
     ).all(...params));
   });
 
-  app.patch('/api/risk/events/:id', requireBackOffice, (req, res) => {
-    const ev = db.prepare('SELECT * FROM risk_events WHERE id = ?').get(Number(req.params.id));
+  app.patch('/api/risk/events/:id', requireBackOffice, async (req, res) => {
+    const ev = await db.prepare('SELECT * FROM risk_events WHERE id = ?').get(Number(req.params.id));
     if (!ev) return fail(res, 404, 'Finding not found');
     if (!mayTouch(req, ev.premises_id)) return fail(res, 403, 'That finding belongs to another premises');
     const status = String((req.body && req.body.status) || '').trim();
     if (!['open', 'reviewed', 'dismissed'].includes(status)) return fail(res, 400, 'status must be open, reviewed or dismissed');
-    db.prepare('UPDATE risk_events SET status = ?, reviewed_by = ?, reviewed_at = ?, note = ? WHERE id = ?')
+    await db.prepare('UPDATE risk_events SET status = ?, reviewed_by = ?, reviewed_at = ?, note = ? WHERE id = ?')
       .run(status, req.user.id, nowISO(), String((req.body && req.body.note) || '').slice(0, 300) || null, ev.id);
-    audit(req.user, 'RISK_REVIEW', `${ev.rule} #${ev.id} \u2192 ${status}`, ev.amount, ev.premises_id);
-    res.json(db.prepare('SELECT * FROM risk_events WHERE id = ?').get(ev.id));
+    await audit(req.user, 'RISK_REVIEW', `${ev.rule} #${ev.id} \u2192 ${status}`, ev.amount, ev.premises_id);
+    res.json(await db.prepare('SELECT * FROM risk_events WHERE id = ?').get(ev.id));
   });
 
   /* ================================================================== */
   /* 4. Recipes (bill of materials)                                     */
   /* ================================================================== */
 
-  function recipeView(rec) {
-    const lines = db.prepare(
+  async function recipeView(rec) {
+    const lines = await db.prepare(
       `SELECT rl.*, m.price AS component_price, m.stock_qty, m.cost AS component_cost
        FROM recipe_lines rl LEFT JOIN menu_items m ON m.id = rl.component_item_id
        WHERE rl.recipe_id = ? ORDER BY rl.id`
     ).all(rec.id);
-    const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(rec.menu_item_id);
+    const item = await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(rec.menu_item_id);
     const yieldQty = Number(rec.yield_qty) || 1;
     const batchCost = r2(lines.reduce(
       (s, l) => s + (Number(l.qty) || 0) * (Number(l.component_cost) || 0), 0));
@@ -279,31 +279,31 @@ module.exports = function register(app, ctx) {
     };
   }
 
-  app.get('/api/recipes', requireBackOffice, (req, res) => {
+  app.get('/api/recipes', requireBackOffice, async (req, res) => {
     const scope = scopeOf(req.user);
     const s = clause(scope, 'r.premises_id');
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT r.* FROM recipes r WHERE ${s.sql} ORDER BY r.name`
     ).all(...s.params);
-    res.json(rows.map(recipeView));
+    res.json(await Promise.all(rows.map((r) => recipeView(r))));
   });
 
-  app.post('/api/recipes', requireBackOffice, (req, res) => {
+  app.post('/api/recipes', requireBackOffice, async (req, res) => {
     const b = req.body || {};
     const pid = premisesFor(req, b.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
-    const item = db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
+    const item = await db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
       .get(Number(b.menu_item_id), pidNum(pid));
     if (!item) return fail(res, 400, 'Pick a menu item from this premises');
 
-    const dupe = db.prepare('SELECT id FROM recipes WHERE premises_id = ? AND menu_item_id = ?')
+    const dupe = await db.prepare('SELECT id FROM recipes WHERE premises_id = ? AND menu_item_id = ?')
       .get(pidNum(pid), item.id);
     if (dupe) return fail(res, 409, `${item.name} already has a recipe - edit it instead`);
 
     const lines = Array.isArray(b.lines) ? b.lines : [];
     if (!lines.length) return fail(res, 400, 'A recipe needs at least one component');
 
-    const info = db.prepare(
+    const info = await db.prepare(
       `INSERT INTO recipes (premises_id, menu_item_id, name, yield_qty, wastage_pct, notes, active, created_at)
        VALUES (?,?,?,?,?,?,1,?)`
     ).run(pidNum(pid), item.id,
@@ -315,70 +315,70 @@ module.exports = function register(app, ctx) {
     const insLine = db.prepare(
       'INSERT INTO recipe_lines (recipe_id, component_item_id, name, qty, unit) VALUES (?,?,?,?,?)'
     );
-    const tx = db.transaction(() => {
+    const tx = db.transaction(async () => {
       for (const l of lines) {
-        const comp = db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
+        const comp = await db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
           .get(Number(l.component_item_id), pidNum(pid));
         if (!comp) continue;
         const qty = Number(l.qty);
         if (!(qty > 0)) continue;
-        insLine.run(info.lastInsertRowid, comp.id, comp.name, r3(qty),
+        await insLine.run(info.lastInsertRowid, comp.id, comp.name, r3(qty),
           String(l.unit || 'unit').slice(0, 16));
       }
     });
-    tx();
+    await tx();
 
-    audit(req.user, 'RECIPE_CREATE', `${item.name} recipe with ${lines.length} component(s)`,
+    await audit(req.user, 'RECIPE_CREATE', `${item.name} recipe with ${lines.length} component(s)`,
       undefined, pidNum(pid));
-    res.status(201).json(recipeView(db.prepare('SELECT * FROM recipes WHERE id = ?').get(info.lastInsertRowid)));
+    res.status(201).json(await recipeView(await db.prepare('SELECT * FROM recipes WHERE id = ?').get(info.lastInsertRowid)));
   });
 
-  app.patch('/api/recipes/:id', requireBackOffice, (req, res) => {
-    const rec = db.prepare('SELECT * FROM recipes WHERE id = ?').get(Number(req.params.id));
+  app.patch('/api/recipes/:id', requireBackOffice, async (req, res) => {
+    const rec = await db.prepare('SELECT * FROM recipes WHERE id = ?').get(Number(req.params.id));
     if (!rec) return fail(res, 404, 'Recipe not found');
     if (!mayTouch(req, rec.premises_id)) return fail(res, 403, 'That recipe belongs to another premises');
     const b = req.body || {};
 
-    if (b.name !== undefined) db.prepare('UPDATE recipes SET name = ? WHERE id = ?')
+    if (b.name !== undefined) await db.prepare('UPDATE recipes SET name = ? WHERE id = ?')
       .run(String(b.name).slice(0, 120), rec.id);
-    if (b.yield_qty !== undefined) db.prepare('UPDATE recipes SET yield_qty = ? WHERE id = ?')
+    if (b.yield_qty !== undefined) await db.prepare('UPDATE recipes SET yield_qty = ? WHERE id = ?')
       .run(Math.max(0.0001, num(b.yield_qty, 1)), rec.id);
-    if (b.wastage_pct !== undefined) db.prepare('UPDATE recipes SET wastage_pct = ? WHERE id = ?')
+    if (b.wastage_pct !== undefined) await db.prepare('UPDATE recipes SET wastage_pct = ? WHERE id = ?')
       .run(Math.max(0, Math.min(50, num(b.wastage_pct, 0))), rec.id);
-    if (b.notes !== undefined) db.prepare('UPDATE recipes SET notes = ? WHERE id = ?')
+    if (b.notes !== undefined) await db.prepare('UPDATE recipes SET notes = ? WHERE id = ?')
       .run(String(b.notes || '').slice(0, 300) || null, rec.id);
-    if (b.active !== undefined) db.prepare('UPDATE recipes SET active = ? WHERE id = ?')
+    if (b.active !== undefined) await db.prepare('UPDATE recipes SET active = ? WHERE id = ?')
       .run(b.active ? 1 : 0, rec.id);
 
     if (Array.isArray(b.lines)) {
-      const tx = db.transaction(() => {
-        db.prepare('DELETE FROM recipe_lines WHERE recipe_id = ?').run(rec.id);
+      const tx = db.transaction(async () => {
+        await db.prepare('DELETE FROM recipe_lines WHERE recipe_id = ?').run(rec.id);
         const insLine = db.prepare(
           'INSERT INTO recipe_lines (recipe_id, component_item_id, name, qty, unit) VALUES (?,?,?,?,?)'
         );
         for (const l of b.lines) {
-          const comp = db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
+          const comp = await db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
             .get(Number(l.component_item_id), rec.premises_id);
           if (!comp) continue;
           const qty = Number(l.qty);
           if (!(qty > 0)) continue;
-          insLine.run(rec.id, comp.id, comp.name, r3(qty), String(l.unit || 'unit').slice(0, 16));
+          await insLine.run(rec.id, comp.id, comp.name, r3(qty), String(l.unit || 'unit').slice(0, 16));
         }
       });
-      tx();
+      await tx();
     }
 
-    audit(req.user, 'RECIPE_UPDATE', `recipe #${rec.id} updated`, undefined, rec.premises_id);
-    res.json(recipeView(db.prepare('SELECT * FROM recipes WHERE id = ?').get(rec.id)));
+    await audit(req.user, 'RECIPE_UPDATE', `recipe #${rec.id} updated`, undefined, rec.premises_id);
+    res.json(await recipeView(await db.prepare('SELECT * FROM recipes WHERE id = ?').get(rec.id)));
   });
 
-  app.delete('/api/recipes/:id', requireBackOffice, (req, res) => {
-    const rec = db.prepare('SELECT * FROM recipes WHERE id = ?').get(Number(req.params.id));
+  app.delete('/api/recipes/:id', requireBackOffice, async (req, res) => {
+    const rec = await db.prepare('SELECT * FROM recipes WHERE id = ?').get(Number(req.params.id));
     if (!rec) return fail(res, 404, 'Recipe not found');
     if (!mayTouch(req, rec.premises_id)) return fail(res, 403, 'That recipe belongs to another premises');
-    db.prepare('DELETE FROM recipe_lines WHERE recipe_id = ?').run(rec.id);
-    db.prepare('DELETE FROM recipes WHERE id = ?').run(rec.id);
-    audit(req.user, 'RECIPE_DELETE', `recipe #${rec.id} deleted`, undefined, rec.premises_id);
+    await db.prepare('DELETE FROM recipe_lines WHERE recipe_id = ?').run(rec.id);
+    await db.prepare('DELETE FROM recipes WHERE id = ?').run(rec.id);
+    await audit(req.user, 'RECIPE_DELETE', `recipe #${rec.id} deleted`, undefined, rec.premises_id);
     res.json({ ok: true });
   });
 
@@ -386,25 +386,25 @@ module.exports = function register(app, ctx) {
   /* 5. Variance - theoretical vs actual usage                          */
   /* ================================================================== */
 
-  app.get('/api/variance', requireBackOffice, (req, res) => {
+  app.get('/api/variance', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, req.query.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
     const to = String(req.query.to || bizDate()).slice(0, 10);
     const from = String(req.query.from || addDays(to, -29)).slice(0, 10);
     if (dayDiff(from, to) < 0) return fail(res, 400, 'from must be before to');
 
-    const prem = premisesRow(pidNum(pid));
+    const prem = await premisesRow(pidNum(pid));
     const p = pidNum(pid);
 
     /* Theoretical usage: what the recipe book says the sales consumed. */
-    const recipes = db.prepare('SELECT * FROM recipes WHERE premises_id = ? AND active = 1').all(p);
+    const recipes = await db.prepare('SELECT * FROM recipes WHERE premises_id = ? AND active = 1').all(p);
     const recipeByItem = new Map(recipes.map((r) => [Number(r.menu_item_id), r]));
     const linesByRecipe = new Map();
     for (const r of recipes) {
-      linesByRecipe.set(r.id, db.prepare('SELECT * FROM recipe_lines WHERE recipe_id = ?').all(r.id));
+      linesByRecipe.set(r.id, await db.prepare('SELECT * FROM recipe_lines WHERE recipe_id = ?').all(r.id));
     }
 
-    const sold = db.prepare(
+    const sold = await db.prepare(
       `SELECT oi.menu_item_id, SUM(oi.qty) AS qty
        FROM order_items oi JOIN orders o ON o.id = oi.order_id
        WHERE o.premises_id = ? AND o.biz_date BETWEEN ? AND ?
@@ -426,7 +426,7 @@ module.exports = function register(app, ctx) {
         theoretical.set(key, cur);
       }
     }
-    const soldWithout = db.prepare(
+    const soldWithout = await db.prepare(
       `SELECT COUNT(DISTINCT oi.menu_item_id) AS n FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
        WHERE o.premises_id = ? AND o.biz_date BETWEEN ? AND ? AND o.status IN ('paid','part_refunded')
@@ -437,12 +437,12 @@ module.exports = function register(app, ctx) {
     soldWithoutRecipesCount = Number(soldWithout.n) || 0;
 
     /* Actual usage: counts if we have two, otherwise movement-based. */
-    const counts = db.prepare(
+    const counts = await db.prepare(
       `SELECT * FROM stock_counts WHERE premises_id = ? AND status = 'posted'
          AND biz_date BETWEEN ? AND ? ORDER BY at`
     ).all(p, from, to);
 
-    const purchases = db.prepare(
+    const purchases = await db.prepare(
       `SELECT menu_item_id, SUM(delta) AS qty FROM stock_movements
        WHERE premises_id = ? AND substr(at,1,10) BETWEEN ? AND ?
          AND reason IN ('purchase','restock') AND delta > 0
@@ -450,7 +450,7 @@ module.exports = function register(app, ctx) {
     ).all(p, from, to);
     const purchaseByItem = new Map(purchases.map((x) => [Number(x.menu_item_id), Number(x.qty)]));
 
-    const waste = db.prepare(
+    const waste = await db.prepare(
       `SELECT menu_item_id, SUM(ABS(delta)) AS qty FROM stock_movements
        WHERE premises_id = ? AND substr(at,1,10) BETWEEN ? AND ?
          AND reason IN ('waste','spoilage','breakage')
@@ -464,8 +464,8 @@ module.exports = function register(app, ctx) {
       basis = 'counts';
       const first = counts[0];
       const last = counts[counts.length - 1];
-      const firstLines = db.prepare('SELECT * FROM stock_count_lines WHERE count_id = ?').all(first.id);
-      const lastLines = db.prepare('SELECT * FROM stock_count_lines WHERE count_id = ?').all(last.id);
+      const firstLines = await db.prepare('SELECT * FROM stock_count_lines WHERE count_id = ?').all(first.id);
+      const lastLines = await db.prepare('SELECT * FROM stock_count_lines WHERE count_id = ?').all(last.id);
       const lastMap = new Map(lastLines.map((l) => [Number(l.menu_item_id), Number(l.counted_qty)]));
       for (const l of firstLines) {
         const key = Number(l.menu_item_id);
@@ -475,7 +475,7 @@ module.exports = function register(app, ctx) {
       }
     }
 
-    const menu = db.prepare('SELECT id, name, cost, stock_qty FROM menu_items WHERE premises_id = ?').all(p);
+    const menu = await db.prepare('SELECT id, name, cost, stock_qty FROM menu_items WHERE premises_id = ?').all(p);
     const byId = new Map(menu.map((m) => [Number(m.id), m]));
 
     const rows = [];
@@ -543,28 +543,28 @@ module.exports = function register(app, ctx) {
   /* 6. Stock counts                                                    */
   /* ================================================================== */
 
-  function countView(c) {
-    const lines = db.prepare('SELECT * FROM stock_count_lines WHERE count_id = ? ORDER BY variance_val').all(c.id);
+  async function countView(c) {
+    const lines = await db.prepare('SELECT * FROM stock_count_lines WHERE count_id = ? ORDER BY variance_val').all(c.id);
     return { ...c, lines };
   }
 
-  app.get('/api/stock-counts', requireBackOffice, (req, res) => {
+  app.get('/api/stock-counts', requireBackOffice, async (req, res) => {
     const scope = scopeOf(req.user);
     const s = clause(scope, 'premises_id');
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT * FROM stock_counts WHERE ${s.sql} ORDER BY at DESC LIMIT 100`
     ).all(...s.params);
     res.json(rows);
   });
 
-  app.get('/api/stock-counts/:id', requireBackOffice, (req, res) => {
-    const c = db.prepare('SELECT * FROM stock_counts WHERE id = ?').get(Number(req.params.id));
+  app.get('/api/stock-counts/:id', requireBackOffice, async (req, res) => {
+    const c = await db.prepare('SELECT * FROM stock_counts WHERE id = ?').get(Number(req.params.id));
     if (!c) return fail(res, 404, 'Count not found');
     if (!mayTouch(req, c.premises_id)) return fail(res, 403, 'That count belongs to another premises');
-    res.json(countView(c));
+    res.json(await countView(c));
   });
 
-  app.post('/api/stock-counts', requireBackOffice, (req, res) => {
+  app.post('/api/stock-counts', requireBackOffice, async (req, res) => {
     const b = req.body || {};
     const pid = premisesFor(req, b.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
@@ -572,14 +572,14 @@ module.exports = function register(app, ctx) {
     const items = Array.isArray(b.items) ? b.items : [];
     if (!items.length) return fail(res, 400, 'Count at least one item');
 
-    const prem = premisesRow(p);
+    const prem = await premisesRow(p);
     const code = prem ? prem.code : 'ST';
     const d = bizDate().replace(/-/g, '');
-    let n = db.prepare('SELECT COUNT(*) AS c FROM stock_counts WHERE premises_id = ? AND count_no LIKE ?')
-      .get(p, `CNT-${code}-${d}-%`).c + 1;
+    let n = (await db.prepare('SELECT COUNT(*) AS c FROM stock_counts WHERE premises_id = ? AND count_no LIKE ?')
+      .get(p, `CNT-${code}-${d}-%`)).c + 1;
     let countNo;
     do { countNo = `CNT-${code}-${d}-${String(n++).padStart(3, '0')}`; }
-    while (db.prepare('SELECT 1 FROM stock_counts WHERE count_no = ?').get(countNo));
+    while (await db.prepare('SELECT 1 FROM stock_counts WHERE count_no = ?').get(countNo));
 
     const insLine = db.prepare(
       `INSERT INTO stock_count_lines (count_id, menu_item_id, name, expected_qty, counted_qty, unit_cost, variance_qty, variance_val)
@@ -594,8 +594,8 @@ module.exports = function register(app, ctx) {
     let valueCounted = 0;
     let counted = 0;
 
-    const tx = db.transaction(() => {
-      const info = db.prepare(
+    const tx = db.transaction(async () => {
+      const info = await db.prepare(
         `INSERT INTO stock_counts (count_no, premises_id, counted_by, counted_name, at, biz_date,
            status, lines_counted, value_expected, value_counted, value_variance, notes)
          VALUES (?,?,?,?,?,?, 'posted', 0, 0, 0, 0, ?)`
@@ -604,7 +604,7 @@ module.exports = function register(app, ctx) {
       const countId = info.lastInsertRowid;
 
       for (const it of items) {
-        const item = db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
+        const item = await db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
           .get(Number(it.menu_item_id), p);
         if (!item) continue;
         const expected = Number(item.stock_qty) || 0;
@@ -612,19 +612,19 @@ module.exports = function register(app, ctx) {
         const cost = Number(item.cost) || 0;
         const vq = r3(countedQty - expected);
         const vv = r2(vq * cost);
-        insLine.run(countId, item.id, item.name, r3(expected), r3(countedQty), cost, vq, vv);
+        await insLine.run(countId, item.id, item.name, r3(expected), r3(countedQty), cost, vq, vv);
         valueExpected += expected * cost;
         valueCounted += countedQty * cost;
         counted += 1;
 
         if (Math.abs(vq) > 1e-9) {
-          db.prepare('UPDATE menu_items SET stock_qty = ?, track_stock = 1 WHERE id = ?')
+          await db.prepare('UPDATE menu_items SET stock_qty = ?, track_stock = 1 WHERE id = ?')
             .run(r3(countedQty), item.id);
-          insMove.run(p, item.id, vq, r3(countedQty), 'count', countNo, req.user.id, nowISO());
+          await insMove.run(p, item.id, vq, r3(countedQty), 'count', countNo, req.user.id, nowISO());
         }
       }
 
-      db.prepare(
+      await db.prepare(
         `UPDATE stock_counts SET lines_counted = ?, value_expected = ?, value_counted = ?, value_variance = ?
          WHERE id = ?`
       ).run(counted, r2(valueExpected), r2(valueCounted), r2(valueCounted - valueExpected), countId);
@@ -632,24 +632,24 @@ module.exports = function register(app, ctx) {
       return countId;
     });
 
-    const countId = tx();
+    const countId = await tx();
     const variance = r2(valueCounted - valueExpected);
-    audit(req.user, 'STOCK_COUNT',
+    await audit(req.user, 'STOCK_COUNT',
       `${countNo} ${counted} item(s), value variance ${variance.toFixed(2)}`,
       variance, p);
     events.emit('stock', {
       count_no: countNo, lines: counted, value_variance: r2(valueCounted - valueExpected)
     }, { premises_id: p, actor: req.user.username, amount: r2(valueCounted - valueExpected) });
 
-    res.status(201).json(countView(db.prepare('SELECT * FROM stock_counts WHERE id = ?').get(countId)));
+    res.status(201).json(await countView(await db.prepare('SELECT * FROM stock_counts WHERE id = ?').get(countId)));
   });
 
   /* ================================================================== */
   /* 7. Compliance - audit chain + fiscal sequence                      */
   /* ================================================================== */
 
-  app.get('/api/compliance/audit-verify', requireBackOffice, (req, res) => {
-    const v = chain.verify(db);
+  app.get('/api/compliance/audit-verify', requireBackOffice, async (req, res) => {
+    const v = await chain.verify(db);
     if (scopeOf(req.user) !== null) {
       // Managers see integrity status but not the group-wide row count detail.
       res.json({
@@ -662,24 +662,24 @@ module.exports = function register(app, ctx) {
     res.json(v);
   });
 
-  app.post('/api/compliance/seal', requireAdmin, (req, res) => {
+  app.post('/api/compliance/seal', requireAdmin, async (req, res) => {
     const note = String((req.body && req.body.note) || '').slice(0, 200) || null;
     /* The seal row itself is audited first, so the signed checkpoint sits on
        the true head of the chain rather than one row behind it. */
-    audit(req.user, 'AUDIT_SEAL', 'audit chain sealed by administrator', undefined, null);
-    const seal = chain.seal(db, req.user, note);
+    await audit(req.user, 'AUDIT_SEAL', 'audit chain sealed by administrator', undefined, null);
+    const seal = await chain.seal(db, req.user, note);
     if (!seal) return fail(res, 409, 'Nothing to seal yet');
     res.status(201).json(seal);
   });
 
-  app.get('/api/compliance/fiscal', requireBackOffice, (req, res) => {
+  app.get('/api/compliance/fiscal', requireBackOffice, async (req, res) => {
     const scope = scopeOf(req.user);
     const rows = scope === null
-      ? db.prepare('SELECT id, code, name, fiscal_prefix, fiscal_start_month FROM premises ORDER BY name').all()
-      : db.prepare('SELECT id, code, name, fiscal_prefix, fiscal_start_month FROM premises WHERE id = ?').all(scope);
+      ? await db.prepare('SELECT id, code, name, fiscal_prefix, fiscal_start_month FROM premises ORDER BY name').all()
+      : await db.prepare('SELECT id, code, name, fiscal_prefix, fiscal_start_month FROM premises WHERE id = ?').all(scope);
 
-    const out = rows.map((p) => {
-      const orders = db.prepare(
+    const out = await Promise.all(rows.map(async (p) => {
+      const orders = await db.prepare(
         `SELECT fiscal_year, fiscal_no, biz_date, total FROM orders
          WHERE premises_id = ? AND fiscal_no IS NOT NULL ORDER BY fiscal_no`
       ).all(p.id);
@@ -708,9 +708,9 @@ module.exports = function register(app, ctx) {
         };
       }).sort((a, b) => b.year - a.year);
 
-      const unnumbered = db.prepare(
+      const unnumbered = (await db.prepare(
         'SELECT COUNT(*) AS n FROM orders WHERE premises_id = ? AND fiscal_no IS NULL'
-      ).get(p.id).n;
+      ).get(p.id)).n;
 
       return {
         premises_id: p.id,
@@ -722,7 +722,7 @@ module.exports = function register(app, ctx) {
         unnumbered,
         compliant: years.every((y) => y.gapless) && unnumbered === 0
       };
-    });
+    }));
 
     res.json({
       checked_at: nowISO(),
@@ -731,17 +731,17 @@ module.exports = function register(app, ctx) {
     });
   });
 
-  app.get('/api/compliance/summary', requireBackOffice, (req, res) => {
-    const v = chain.verify(db);
+  app.get('/api/compliance/summary', requireBackOffice, async (req, res) => {
+    const v = await chain.verify(db);
     const scope = scopeOf(req.user);
     const s = clause(scope, 'premises_id');
-    const riskOpen = db.prepare(
+    const riskOpen = (await db.prepare(
       `SELECT COUNT(*) AS n FROM risk_events WHERE ${s.sql} AND status = 'open'`
-    ).get(...s.params).n;
-    const devices = db.prepare(
+    ).get(...s.params)).n;
+    const devices = await db.prepare(
       `SELECT COUNT(*) AS n FROM devices WHERE ${s.sql} AND active = 1`
     ).all(...s.params);
-    const online = db.prepare(
+    const online = await db.prepare(
       `SELECT COUNT(*) AS n FROM devices WHERE ${s.sql} AND active = 1 AND last_seen > ?`
     ).all(...s.params, new Date(Date.now() - 5 * 60000).toISOString());
 
@@ -762,26 +762,26 @@ module.exports = function register(app, ctx) {
   /* 8. Devices                                                         */
   /* ================================================================== */
 
-  app.post('/api/devices/heartbeat', requireAuth, (req, res) => {
+  app.post('/api/devices/heartbeat', requireAuth, async (req, res) => {
     const b = req.body || {};
     const key = String(b.device_key || '').trim();
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(key)) return fail(res, 400, 'device_key must be 8-64 url-safe characters');
     const pid = req.user.premises_id || premisesFor(req, b.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
 
-    const existing = db.prepare('SELECT * FROM devices WHERE device_key = ?').get(key);
+    const existing = await db.prepare('SELECT * FROM devices WHERE device_key = ?').get(key);
     if (existing) {
-      db.prepare(
+      await db.prepare(
         `UPDATE devices SET last_seen = ?, app_version = ?, platform = ?, user_agent = ?,
            last_user_id = ?, premises_id = ? WHERE id = ?`
       ).run(nowISO(), String(b.app_version || '').slice(0, 20) || null,
         String(b.platform || '').slice(0, 40) || null,
         String(req.headers['user-agent'] || '').slice(0, 200) || null,
         req.user.id, Number(pid), existing.id);
-      return res.json(db.prepare('SELECT * FROM devices WHERE id = ?').get(existing.id));
+      return res.json(await db.prepare('SELECT * FROM devices WHERE id = ?').get(existing.id));
     }
 
-    const info = db.prepare(
+    const info = await db.prepare(
       `INSERT INTO devices (premises_id, device_key, label, kind, app_version, platform,
          user_agent, last_user_id, last_seen, first_seen, ip, active)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,1)`
@@ -794,17 +794,17 @@ module.exports = function register(app, ctx) {
       req.user.id, nowISO(), nowISO(),
       String(req.ip || '').slice(0, 45) || null);
 
-    const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(info.lastInsertRowid);
-    audit(req.user, 'DEVICE_REGISTER', `${row.label} (${row.kind}) registered`, undefined, Number(pid));
+    const row = await db.prepare('SELECT * FROM devices WHERE id = ?').get(info.lastInsertRowid);
+    await audit(req.user, 'DEVICE_REGISTER', `${row.label} (${row.kind}) registered`, undefined, Number(pid));
     events.emit('device', { device_key: key, label: row.label, kind: row.kind, event: 'registered' },
       { premises_id: Number(pid), actor: req.user.username });
     res.status(201).json(row);
   });
 
-  app.get('/api/devices', requireBackOffice, (req, res) => {
+  app.get('/api/devices', requireBackOffice, async (req, res) => {
     const scope = scopeOf(req.user);
     const s = clause(scope, 'd.premises_id');
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT d.*, p.name AS premises_name, p.code AS premises_code, u.full_name AS last_user
        FROM devices d
        LEFT JOIN premises p ON p.id = d.premises_id
@@ -820,17 +820,17 @@ module.exports = function register(app, ctx) {
     })));
   });
 
-  app.patch('/api/devices/:id', requireBackOffice, (req, res) => {
-    const d = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(req.params.id));
+  app.patch('/api/devices/:id', requireBackOffice, async (req, res) => {
+    const d = await db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(req.params.id));
     if (!d) return fail(res, 404, 'Device not found');
     if (!mayTouch(req, d.premises_id)) return fail(res, 403, 'That device belongs to another premises');
     const b = req.body || {};
-    if (b.label !== undefined) db.prepare('UPDATE devices SET label = ? WHERE id = ?')
+    if (b.label !== undefined) await db.prepare('UPDATE devices SET label = ? WHERE id = ?')
       .run(String(b.label).slice(0, 60) || d.label, d.id);
-    if (b.active !== undefined) db.prepare('UPDATE devices SET active = ? WHERE id = ?')
+    if (b.active !== undefined) await db.prepare('UPDATE devices SET active = ? WHERE id = ?')
       .run(b.active ? 1 : 0, d.id);
-    audit(req.user, 'DEVICE_UPDATE', `device #${d.id} updated`, undefined, d.premises_id);
-    res.json(db.prepare('SELECT * FROM devices WHERE id = ?').get(d.id));
+    await audit(req.user, 'DEVICE_UPDATE', `device #${d.id} updated`, undefined, d.premises_id);
+    res.json(await db.prepare('SELECT * FROM devices WHERE id = ?').get(d.id));
   });
 
   /* ================================================================== */
@@ -840,13 +840,13 @@ module.exports = function register(app, ctx) {
   const ADJUST_KINDS = ['percent_off', 'amount_off', 'fixed'];
   const RULE_KINDS = ['daypart', 'happy_hour', 'weekday', 'member'];
 
-  function ruleView(r) {
+  async function ruleView(r) {
     return {
       ...r,
       days: [0, 1, 2, 3, 4, 5, 6].filter((d) => (Number(r.days_mask) >> d) & 1),
       window: `${pad(Math.floor(r.start_min / 60))}:${pad(r.start_min % 60)}-${pad(Math.floor(r.end_min / 60))}:${pad(r.end_min % 60)}`,
       item_name: r.menu_item_id
-        ? (db.prepare('SELECT name FROM menu_items WHERE id = ?').get(r.menu_item_id) || {}).name || null
+        ? (await db.prepare('SELECT name FROM menu_items WHERE id = ?').get(r.menu_item_id) || {}).name || null
         : null
     };
   }
@@ -888,9 +888,9 @@ module.exports = function register(app, ctx) {
    * @param {Array<{menu_item_id:number, category?:string, price:number, qty:number}>} lines
    * @param {Date} [when]
    */
-  function priceAdjustment(premisesIdValue, lines, when) {
+  async function priceAdjustment(premisesIdValue, lines, when) {
     const clock = localClock(when);
-    const rules = db.prepare(
+    const rules = await db.prepare(
       'SELECT * FROM price_rules WHERE premises_id = ? AND active = 1 ORDER BY priority ASC, id ASC'
     ).all(Number(premisesIdValue));
     if (!rules.length) return { discount: 0, rules: [], price_rule_id: null, lines: [] };
@@ -956,15 +956,15 @@ module.exports = function register(app, ctx) {
     };
   }
 
-  app.get('/api/price-rules', requireBackOffice, (req, res) => {
+  app.get('/api/price-rules', requireBackOffice, async (req, res) => {
     const scope = scopeOf(req.user);
     const s = clause(scope, 'premises_id');
-    res.json(db.prepare(
+    res.json(await Promise.all((await db.prepare(
       `SELECT * FROM price_rules WHERE ${s.sql} ORDER BY priority, id`
-    ).all(...s.params).map(ruleView));
+    ).all(...s.params)).map((r) => ruleView(r))));
   });
 
-  app.post('/api/price-rules', requireBackOffice, (req, res) => {
+  app.post('/api/price-rules', requireBackOffice, async (req, res) => {
     const b = req.body || {};
     const pid = premisesFor(req, b.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
@@ -974,7 +974,7 @@ module.exports = function register(app, ctx) {
     const value = num(b.adjust_value, 0);
     if (!(value > 0)) return fail(res, 400, 'adjust_value must be greater than zero');
 
-    const info = db.prepare(
+    const info = await db.prepare(
       `INSERT INTO price_rules (premises_id, name, kind, scope, category, menu_item_id, days_mask,
          start_min, end_min, adjust_kind, adjust_value, min_qty, min_spend, priority, stackable,
          active, starts_at, ends_at, created_at)
@@ -995,13 +995,13 @@ module.exports = function register(app, ctx) {
       b.ends_at ? String(b.ends_at).slice(0, 10) : null,
       nowISO());
 
-    audit(req.user, 'PRICE_RULE_CREATE', `${name} (${b.adjust_kind} ${value})`, undefined, Number(pid));
+    await audit(req.user, 'PRICE_RULE_CREATE', `${name} (${b.adjust_kind} ${value})`, undefined, Number(pid));
     events.emit('price', { rule: name, kind: b.kind || 'daypart' }, { premises_id: Number(pid), actor: req.user.username });
-    res.status(201).json(ruleView(db.prepare('SELECT * FROM price_rules WHERE id = ?').get(info.lastInsertRowid)));
+    res.status(201).json(await ruleView(await db.prepare('SELECT * FROM price_rules WHERE id = ?').get(info.lastInsertRowid)));
   });
 
-  app.patch('/api/price-rules/:id', requireBackOffice, (req, res) => {
-    const r = db.prepare('SELECT * FROM price_rules WHERE id = ?').get(Number(req.params.id));
+  app.patch('/api/price-rules/:id', requireBackOffice, async (req, res) => {
+    const r = await db.prepare('SELECT * FROM price_rules WHERE id = ?').get(Number(req.params.id));
     if (!r) return fail(res, 404, 'Rule not found');
     if (!mayTouch(req, r.premises_id)) return fail(res, 403, 'That rule belongs to another premises');
     const b = req.body || {};
@@ -1033,28 +1033,28 @@ module.exports = function register(app, ctx) {
     }
     if (!sets.length) return fail(res, 400, 'Nothing to update');
     params.push(r.id);
-    db.prepare(`UPDATE price_rules SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-    audit(req.user, 'PRICE_RULE_UPDATE', `rule #${r.id} updated`, undefined, r.premises_id);
-    res.json(ruleView(db.prepare('SELECT * FROM price_rules WHERE id = ?').get(r.id)));
+    await db.prepare(`UPDATE price_rules SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    await audit(req.user, 'PRICE_RULE_UPDATE', `rule #${r.id} updated`, undefined, r.premises_id);
+    res.json(await ruleView(await db.prepare('SELECT * FROM price_rules WHERE id = ?').get(r.id)));
   });
 
-  app.delete('/api/price-rules/:id', requireBackOffice, (req, res) => {
-    const r = db.prepare('SELECT * FROM price_rules WHERE id = ?').get(Number(req.params.id));
+  app.delete('/api/price-rules/:id', requireBackOffice, async (req, res) => {
+    const r = await db.prepare('SELECT * FROM price_rules WHERE id = ?').get(Number(req.params.id));
     if (!r) return fail(res, 404, 'Rule not found');
     if (!mayTouch(req, r.premises_id)) return fail(res, 403, 'That rule belongs to another premises');
-    db.prepare('DELETE FROM price_rules WHERE id = ?').run(r.id);
-    audit(req.user, 'PRICE_RULE_DELETE', `rule #${r.id} deleted`, undefined, r.premises_id);
+    await db.prepare('DELETE FROM price_rules WHERE id = ?').run(r.id);
+    await audit(req.user, 'PRICE_RULE_DELETE', `rule #${r.id} deleted`, undefined, r.premises_id);
     res.json({ ok: true });
   });
 
   /** Live preview: what would a basket cost right now? */
-  app.get('/api/price-rules/resolve', requireBackOffice, (req, res) => {
+  app.get('/api/price-rules/resolve', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, req.query.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
     const p = pidNum(pid);
-    const menu = db.prepare('SELECT id, name, category, price FROM menu_items WHERE premises_id = ? AND active = 1').all(p);
+    const menu = await db.prepare('SELECT id, name, category, price FROM menu_items WHERE premises_id = ? AND active = 1').all(p);
     const lines = menu.map((m) => ({ menu_item_id: m.id, category: m.category, price: m.price, qty: 1 }));
-    const adj = priceAdjustment(p, lines, new Date());
+    const adj = await priceAdjustment(p, lines, new Date());
     const byRule = new Map(adj.lines.map((l) => [l.rule_id, l]));
     res.json({
       premises_id: p,
@@ -1077,8 +1077,8 @@ module.exports = function register(app, ctx) {
   /* 10. Notification outbox                                            */
   /* ================================================================== */
 
-  function enqueue(pid, payload) {
-    const info = db.prepare(
+  async function enqueue(pid, payload) {
+    const info = await db.prepare(
       `INSERT INTO notifications (at, premises_id, channel, to_addr, subject, body, kind, order_id, status, created_by)
        VALUES (?,?,?,?,?,?,?,?, 'queued', ?)`
     ).run(nowISO(), pid, payload.channel || 'whatsapp',
@@ -1091,42 +1091,42 @@ module.exports = function register(app, ctx) {
     return info.lastInsertRowid;
   }
 
-  app.get('/api/notifications', requireBackOffice, (req, res) => {
+  app.get('/api/notifications', requireBackOffice, async (req, res) => {
     const scope = scopeOf(req.user);
     const s = clause(scope, 'premises_id');
     const status = String(req.query.status || '').trim();
     const extra = status ? ' AND status = ?' : '';
     const params = status ? [...s.params, status] : s.params;
-    res.json(db.prepare(
+    res.json(await db.prepare(
       `SELECT * FROM notifications WHERE ${s.sql}${extra} ORDER BY at DESC LIMIT 200`
     ).all(...params));
   });
 
-  app.post('/api/notifications/:id/sent', requireBackOffice, (req, res) => {
-    const n = db.prepare('SELECT * FROM notifications WHERE id = ?').get(Number(req.params.id));
+  app.post('/api/notifications/:id/sent', requireBackOffice, async (req, res) => {
+    const n = await db.prepare('SELECT * FROM notifications WHERE id = ?').get(Number(req.params.id));
     if (!n) return fail(res, 404, 'Notification not found');
     if (!mayTouch(req, n.premises_id)) return fail(res, 403, 'That message belongs to another premises');
-    db.prepare("UPDATE notifications SET status = 'sent', sent_at = ?, attempts = attempts + 1 WHERE id = ?")
+    await db.prepare("UPDATE notifications SET status = 'sent', sent_at = ?, attempts = attempts + 1 WHERE id = ?")
       .run(nowISO(), n.id);
-    res.json(db.prepare('SELECT * FROM notifications WHERE id = ?').get(n.id));
+    res.json(await db.prepare('SELECT * FROM notifications WHERE id = ?').get(n.id));
   });
 
-  app.post('/api/notifications/:id/retry', requireBackOffice, (req, res) => {
-    const n = db.prepare('SELECT * FROM notifications WHERE id = ?').get(Number(req.params.id));
+  app.post('/api/notifications/:id/retry', requireBackOffice, async (req, res) => {
+    const n = await db.prepare('SELECT * FROM notifications WHERE id = ?').get(Number(req.params.id));
     if (!n) return fail(res, 404, 'Notification not found');
     if (!mayTouch(req, n.premises_id)) return fail(res, 403, 'That message belongs to another premises');
-    db.prepare("UPDATE notifications SET status = 'queued', last_error = NULL, attempts = attempts + 1 WHERE id = ?")
+    await db.prepare("UPDATE notifications SET status = 'queued', last_error = NULL, attempts = attempts + 1 WHERE id = ?")
       .run(n.id);
-    res.json(db.prepare('SELECT * FROM notifications WHERE id = ?').get(n.id));
+    res.json(await db.prepare('SELECT * FROM notifications WHERE id = ?').get(n.id));
   });
 
-  app.post('/api/notifications/digest', requireBackOffice, (req, res) => {
+  app.post('/api/notifications/digest', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, req.body && req.body.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
     const p = pidNum(pid);
-    const prem = premisesRow(p);
+    const prem = await premisesRow(p);
     const day = bizDate();
-    const s = db.prepare(
+    const s = await db.prepare(
       `SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total, COALESCE(SUM(discount),0) AS disc,
               COALESCE(AVG(total),0) AS avg
        FROM orders WHERE premises_id = ? AND biz_date = ? AND status IN ('paid','part_refunded')`
@@ -1138,12 +1138,12 @@ module.exports = function register(app, ctx) {
       `Discounts: ${r2(s.disc).toFixed(2)}`,
       `Generated by Ntando Till`
     ].join('\n');
-    const id = enqueue(p, {
+    const id = await enqueue(p, {
       channel: String((req.body && req.body.channel) || (prem && prem.receipt_channel) || 'email'),
       to: String((req.body && req.body.to) || '') || null,
       subject: `Daily digest ${day}`, body, kind: 'digest', created_by: req.user.id
     });
-    res.status(201).json(db.prepare('SELECT * FROM notifications WHERE id = ?').get(id));
+    res.status(201).json(await db.prepare('SELECT * FROM notifications WHERE id = ?').get(id));
   });
 
   /* ================================================================== */
@@ -1158,15 +1158,15 @@ module.exports = function register(app, ctx) {
   }
 
   /** Issue the next gapless fiscal number for this premises + fiscal year. */
-  function assignFiscal(orderId) {
-    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(orderId));
+  async function assignFiscal(orderId) {
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(orderId));
     if (!order || order.fiscal_no) return order ? order.fiscal_no : null;
-    const prem = premisesRow(order.premises_id);
+    const prem = await premisesRow(order.premises_id);
     if (!prem) return null;
 
     const year = fiscalYearFor(order.biz_date, prem.fiscal_start_month);
     const prefix = prem.fiscal_prefix || prem.code;
-    const last = db.prepare(
+    const last = await db.prepare(
       `SELECT fiscal_no FROM orders WHERE premises_id = ? AND fiscal_year = ?
          AND fiscal_no IS NOT NULL ORDER BY id DESC LIMIT 1`
     ).get(prem.id, year);
@@ -1179,9 +1179,9 @@ module.exports = function register(app, ctx) {
     let fiscalNo;
     do {
       fiscalNo = `${prefix}-${year}-${String(next++).padStart(6, '0')}`;
-    } while (db.prepare('SELECT 1 FROM orders WHERE premises_id = ? AND fiscal_no = ?').get(prem.id, fiscalNo));
+    } while (await db.prepare('SELECT 1 FROM orders WHERE premises_id = ? AND fiscal_no = ?').get(prem.id, fiscalNo));
 
-    db.prepare('UPDATE orders SET fiscal_no = ?, fiscal_year = ? WHERE id = ?').run(fiscalNo, year, order.id);
+    await db.prepare('UPDATE orders SET fiscal_no = ?, fiscal_year = ? WHERE id = ?').run(fiscalNo, year, order.id);
     return fiscalNo;
   }
 
@@ -1208,16 +1208,16 @@ module.exports = function register(app, ctx) {
    * Numbers the sale, publishes it to the live hub, queues the digital
    * receipt and records any dynamic-pricing saving.
    */
-  function afterSale(info) {
-    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(info.orderId));
+  async function afterSale(info) {
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(info.orderId));
     if (!order) return null;
-    const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
-    const prem = premisesRow(order.premises_id);
+    const items = await db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+    const prem = await premisesRow(order.premises_id);
 
-    const fiscalNo = assignFiscal(order.id);
+    const fiscalNo = await assignFiscal(order.id);
 
     if (info.pricing && info.pricing.discount > 0) {
-      db.prepare('UPDATE orders SET price_rule_id = ?, price_saving = ? WHERE id = ?')
+      await db.prepare('UPDATE orders SET price_rule_id = ?, price_saving = ? WHERE id = ?')
         .run(info.pricing.price_rule_id || null, r2(info.pricing.discount), order.id);
     }
 
@@ -1237,11 +1237,11 @@ module.exports = function register(app, ctx) {
        outbox is drained by the store's gateway, so a dead phone number can
        never fail a sale. */
     if (prem && prem.receipt_channel && prem.receipt_channel !== 'none' && order.customer_id) {
-      const cust = db.prepare('SELECT * FROM customers WHERE id = ?').get(order.customer_id);
+      const cust = await db.prepare('SELECT * FROM customers WHERE id = ?').get(order.customer_id);
       const to = prem.receipt_channel === 'email'
         ? (cust && cust.email) : (cust && cust.phone);
       if (to) {
-        enqueue(order.premises_id, {
+        await enqueue(order.premises_id, {
           channel: prem.receipt_channel,
           to,
           subject: `Your receipt ${fiscalNo || order.ref}`,
@@ -1275,25 +1275,25 @@ module.exports = function register(app, ctx) {
   /* 12. Store-level intelligence roll-up for the dashboard             */
   /* ================================================================== */
 
-  app.get('/api/intelligence/overview', requireBackOffice, (req, res) => {
+  app.get('/api/intelligence/overview', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, req.query.premises_id);
     if (!pid) return fail(res, 400, 'premises_id required');
     const p = pidNum(pid);
-    const prem = premisesRow(p);
+    const prem = await premisesRow(p);
 
-    const rev = forecast.revenueForecast(db, p, { horizon: 7, lookback: 84, today: bizDate() });
-    const demand = forecast.demandForecast(db, p, { horizon: 7, lookback: 84, today: bizDate() });
-    const riskResult = risk.scan(db, p, { days: 30, today: bizDate() });
+    const rev = await forecast.revenueForecast(db, p, { horizon: 7, lookback: 84, today: bizDate() });
+    const demand = await forecast.demandForecast(db, p, { horizon: 7, lookback: 84, today: bizDate() });
+    const riskResult = await risk.scan(db, p, { days: 30, today: bizDate() });
 
     const tomorrow = rev.days[0] || null;
-    const recipeCount = db.prepare('SELECT COUNT(*) AS n FROM recipes WHERE premises_id = ? AND active = 1').get(p).n;
-    const openFindings = db.prepare(
+    const recipeCount = (await db.prepare('SELECT COUNT(*) AS n FROM recipes WHERE premises_id = ? AND active = 1').get(p)).n;
+    const openFindings = (await db.prepare(
       "SELECT COUNT(*) AS n FROM risk_events WHERE premises_id = ? AND status = 'open'"
-    ).get(p).n;
-    const devices = db.prepare('SELECT COUNT(*) AS n FROM devices WHERE premises_id = ? AND active = 1').get(p).n;
-    const online = db.prepare(
+    ).get(p)).n;
+    const devices = (await db.prepare('SELECT COUNT(*) AS n FROM devices WHERE premises_id = ? AND active = 1').get(p)).n;
+    const online = (await db.prepare(
       'SELECT COUNT(*) AS n FROM devices WHERE premises_id = ? AND active = 1 AND last_seen > ?'
-    ).get(p, new Date(Date.now() - 5 * 60000).toISOString()).n;
+    ).get(p, new Date(Date.now() - 5 * 60000).toISOString())).n;
 
     res.json({
       premises_id: p,
@@ -1333,7 +1333,7 @@ module.exports = function register(app, ctx) {
   /* 13. Health / version                                               */
   /* ================================================================== */
 
-  app.get('/api/v6/status', requireBackOffice, (req, res) => {
+  app.get('/api/v6/status', requireBackOffice, async (req, res) => {
     res.json({
       version: 6,
       release: '2027 readiness',
@@ -1351,13 +1351,13 @@ module.exports = function register(app, ctx) {
         notifications: true
       },
       counts: {
-        recipes: db.prepare('SELECT COUNT(*) AS n FROM recipes').get().n,
-        stock_counts: db.prepare('SELECT COUNT(*) AS n FROM stock_counts').get().n,
-        price_rules: db.prepare('SELECT COUNT(*) AS n FROM price_rules').get().n,
-        devices: db.prepare('SELECT COUNT(*) AS n FROM devices').get().n,
-        risk_events: db.prepare('SELECT COUNT(*) AS n FROM risk_events').get().n,
-        notifications: db.prepare('SELECT COUNT(*) AS n FROM notifications').get().n,
-        audit_rows: db.prepare('SELECT COUNT(*) AS n FROM audit_log').get().n
+        recipes: (await db.prepare('SELECT COUNT(*) AS n FROM recipes').get()).n,
+        stock_counts: (await db.prepare('SELECT COUNT(*) AS n FROM stock_counts').get()).n,
+        price_rules: (await db.prepare('SELECT COUNT(*) AS n FROM price_rules').get()).n,
+        devices: (await db.prepare('SELECT COUNT(*) AS n FROM devices').get()).n,
+        risk_events: (await db.prepare('SELECT COUNT(*) AS n FROM risk_events').get()).n,
+        notifications: (await db.prepare('SELECT COUNT(*) AS n FROM notifications').get()).n,
+        audit_rows: (await db.prepare('SELECT COUNT(*) AS n FROM audit_log').get()).n
       },
       live: events.stats(),
       at: nowISO()

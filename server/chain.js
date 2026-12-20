@@ -38,47 +38,52 @@ function hashRow(prevHash, seq, r) {
 }
 
 /** Append one audit row, chained to the tail. */
-function append(db, row) {
-  const last = db.prepare('SELECT seq, hash FROM audit_log ORDER BY id DESC LIMIT 1').get();
-  const seq = last && last.seq ? Number(last.seq) + 1 : 1;
-  const prev = last && last.hash ? last.hash : GENESIS;
-  const hash = hashRow(prev, seq, row);
+async function append(db, row) {
+  const tx = db.transaction(async () => {
+    // Serialise chain appends across concurrent requests so seq/prev_hash never fork.
+    await db.prepare('SELECT pg_advisory_xact_lock(?)').get(738201);
+    const last = await db.prepare('SELECT seq, hash FROM audit_log ORDER BY id DESC LIMIT 1').get();
+    const seq = last && last.seq ? Number(last.seq) + 1 : 1;
+    const prev = last && last.hash ? last.hash : GENESIS;
+    const hash = hashRow(prev, seq, row);
 
-  db.prepare(
-    `INSERT INTO audit_log (at, user_id, username, premises_id, action, detail, amount, seq, prev_hash, hash)
-     VALUES (?,?,?,?,?,?,?,?,?,?)`
-  ).run(
-    row.at, row.user_id == null ? null : row.user_id, row.username || null,
-    row.premises_id == null ? null : row.premises_id,
-    row.action, row.detail == null ? null : row.detail,
-    row.amount == null ? null : row.amount,
-    seq, prev, hash
-  );
-  return { seq, hash };
+    await db.prepare(
+      `INSERT INTO audit_log (at, user_id, username, premises_id, action, detail, amount, seq, prev_hash, hash)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      row.at, row.user_id == null ? null : row.user_id, row.username || null,
+      row.premises_id == null ? null : row.premises_id,
+      row.action, row.detail == null ? null : row.detail,
+      row.amount == null ? null : row.amount,
+      seq, prev, hash
+    );
+    return { seq, hash };
+  });
+  return await tx();
 }
 
 /**
  * Backfill the chain for rows written before v6 (seq/hash null).
  * Runs once at boot; idempotent because it only touches unchained rows.
  */
-function backfill(db) {
-  const rows = db.prepare('SELECT * FROM audit_log WHERE hash IS NULL ORDER BY id').all();
+async function backfill(db) {
+  const rows = await db.prepare('SELECT * FROM audit_log WHERE hash IS NULL ORDER BY id').all();
   if (!rows.length) return 0;
 
-  const last = db.prepare('SELECT seq, hash FROM audit_log WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1').get();
+  const last = await db.prepare('SELECT seq, hash FROM audit_log WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1').get();
   let seq = last && last.seq ? Number(last.seq) : 0;
   let prev = last && last.hash ? last.hash : GENESIS;
 
   const upd = db.prepare('UPDATE audit_log SET seq = ?, prev_hash = ?, hash = ? WHERE id = ?');
-  const tx = db.transaction(() => {
+  const tx = db.transaction(async () => {
     for (const r of rows) {
       seq += 1;
       const hash = hashRow(prev, seq, r);
-      upd.run(seq, prev, hash, r.id);
+      await upd.run(seq, prev, hash, r.id);
       prev = hash;
     }
   });
-  tx();
+  await tx();
   return rows.length;
 }
 
@@ -87,11 +92,11 @@ function backfill(db) {
  * @returns {{ok:boolean, rows:number, chained:number, legacy:number,
  *            first_break:object|null, head:object|null, sealed:object|null}}
  */
-function verify(db, opts) {
+async function verify(db, opts) {
   const o = opts || {};
   const limit = o.limit ? Math.max(1, Number(o.limit)) : null;
 
-  const rows = db.prepare(
+  const rows = await db.prepare(
     `SELECT id, at, user_id, username, premises_id, action, detail, amount, seq, prev_hash, hash
      FROM audit_log ORDER BY id`
   ).all();
@@ -134,7 +139,7 @@ function verify(db, opts) {
     head = { id: r.id, seq: r.seq, hash: r.hash, at: r.at };
   }
 
-  const seal = db.prepare('SELECT * FROM audit_seals ORDER BY id DESC LIMIT 1').get();
+  const seal = await db.prepare('SELECT * FROM audit_seals ORDER BY id DESC LIMIT 1').get();
   /* A seal is intact when the exact row it signed is still present in the
      chain. New rows after a seal are normal; a missing or altered sealed row
      is not. */
@@ -157,16 +162,16 @@ function verify(db, opts) {
 }
 
 /** Write a signed checkpoint of the current chain head. */
-function seal(db, user, note) {
-  const v = verify(db);
+async function seal(db, user, note) {
+  const v = await verify(db);
   const head = v.head;
   if (!head) return null;
-  const info = db.prepare(
+  const info = await db.prepare(
     `INSERT INTO audit_seals (at, seq, hash, rows, note, by_user_id, by_name)
      VALUES (?,?,?,?,?,?,?)`
   ).run(new Date().toISOString(), head.seq, head.hash, v.chained,
     note || null, user ? user.id : null, user ? user.username : null);
-  return db.prepare('SELECT * FROM audit_seals WHERE id = ?').get(info.lastInsertRowid);
+  return await db.prepare('SELECT * FROM audit_seals WHERE id = ?').get(info.lastInsertRowid);
 }
 
 module.exports = { GENESIS, hashRow, append, backfill, verify, seal };

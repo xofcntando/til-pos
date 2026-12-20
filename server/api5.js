@@ -45,17 +45,17 @@ module.exports = function register(app, ctx) {
     return scopeOf(req.user) === null || Number(premisesId) === Number(req.user.premises_id);
   }
 
-  function loadPo(req, res) {
-    const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(Number(req.params.id));
+  async function loadPo(req, res) {
+    const po = await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(Number(req.params.id));
     if (!po) { fail(res, 404, 'Purchase order not found'); return null; }
     if (!mayTouch(req, po.premises_id)) { fail(res, 403, 'That order belongs to another premises'); return null; }
     return po;
   }
 
-  function poView(po) {
-    const lines = db.prepare('SELECT * FROM purchase_order_lines WHERE po_id = ? ORDER BY id').all(po.id);
-    const supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(po.supplier_id);
-    const prem = db.prepare('SELECT code, name, currency_symbol FROM premises WHERE id = ?').get(po.premises_id);
+  async function poView(po) {
+    const lines = await db.prepare('SELECT * FROM purchase_order_lines WHERE po_id = ? ORDER BY id').all(po.id);
+    const supplier = await db.prepare('SELECT * FROM suppliers WHERE id = ?').get(po.supplier_id);
+    const prem = await db.prepare('SELECT code, name, currency_symbol FROM premises WHERE id = ?').get(po.premises_id);
     return {
       ...po,
       supplier_name: supplier ? supplier.name : '-',
@@ -69,14 +69,14 @@ module.exports = function register(app, ctx) {
     };
   }
 
-  function nextPoNo(premisesId) {
-    const code = db.prepare('SELECT code FROM premises WHERE id = ?').get(premisesId).code;
+  async function nextPoNo(premisesId) {
+    const code = (await db.prepare('SELECT code FROM premises WHERE id = ?').get(premisesId)).code;
     const d = bizDate().replace(/-/g, '');
-    let n = db.prepare('SELECT COUNT(*) AS c FROM purchase_orders WHERE premises_id = ? AND po_no LIKE ?')
-      .get(premisesId, `PO-${code}-${d}-%`).c + 1;
+    let n = (await db.prepare('SELECT COUNT(*) AS c FROM purchase_orders WHERE premises_id = ? AND po_no LIKE ?')
+      .get(premisesId, `PO-${code}-${d}-%`)).c + 1;
     let no;
     do { no = `PO-${code}-${d}-${String(n++).padStart(3, '0')}`; }
-    while (db.prepare('SELECT 1 FROM purchase_orders WHERE po_no = ?').get(no));
+    while (await db.prepare('SELECT 1 FROM purchase_orders WHERE po_no = ?').get(no));
     return no;
   }
 
@@ -84,9 +84,9 @@ module.exports = function register(app, ctx) {
   /* Suppliers                                                           */
   /* ================================================================== */
 
-  app.get('/api/procurement/suppliers', requireBackOffice, (req, res) => {
+  app.get('/api/procurement/suppliers', requireBackOffice, async (req, res) => {
     const s = clause(premisesFor(req, req.query.premises_id), 's.premises_id');
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT s.*, p.code AS premises_code,
          (SELECT COUNT(*) FROM menu_items m WHERE m.supplier_id = s.id AND m.active = 1) AS item_count,
          (SELECT COUNT(*) FROM purchase_orders o WHERE o.supplier_id = s.id) AS po_count,
@@ -116,38 +116,38 @@ module.exports = function register(app, ctx) {
     };
   }
 
-  app.post('/api/procurement/suppliers', requireBackOffice, (req, res) => {
+  app.post('/api/procurement/suppliers', requireBackOffice, async (req, res) => {
     const pid = premisesFor(req, (req.body || {}).premises_id);
     if (!pid) return fail(res, 400, 'Choose a premises');
     const v = readSupplier(req.body || {}, { lead_days: 2, active: 1 });
     if (v.error) return fail(res, 400, v.error);
-    const dupe = db.prepare('SELECT id FROM suppliers WHERE premises_id = ? AND name = ? COLLATE NOCASE')
+    const dupe = await db.prepare('SELECT id FROM suppliers WHERE premises_id = ? AND LOWER(name) = LOWER(?)')
       .get(pid, v.name);
     if (dupe) return fail(res, 409, 'That supplier already exists for this premises');
-    const id = db.prepare(
+    const id = (await db.prepare(
       `INSERT INTO suppliers (premises_id, name, contact, phone, email, lead_days, notes, active, created_at)
        VALUES (?,?,?,?,?,?,?,?,?)`
-    ).run(pid, v.name, v.contact, v.phone, v.email, v.lead_days, v.notes, v.active, nowISO()).lastInsertRowid;
-    audit(req.user, 'SUPPLIER_CREATE', v.name, undefined, pid);
-    res.json({ supplier: db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id) });
+    ).run(pid, v.name, v.contact, v.phone, v.email, v.lead_days, v.notes, v.active, nowISO())).lastInsertRowid;
+    await audit(req.user, 'SUPPLIER_CREATE', v.name, undefined, pid);
+    res.json({ supplier: await db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id) });
   });
 
-  app.patch('/api/procurement/suppliers/:id', requireBackOffice, (req, res) => {
-    const cur = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(Number(req.params.id));
+  app.patch('/api/procurement/suppliers/:id', requireBackOffice, async (req, res) => {
+    const cur = await db.prepare('SELECT * FROM suppliers WHERE id = ?').get(Number(req.params.id));
     if (!cur) return fail(res, 404, 'Supplier not found');
     if (!mayTouch(req, cur.premises_id)) return fail(res, 403, 'That supplier belongs to another premises');
     const v = readSupplier(req.body || {}, cur);
     if (v.error) return fail(res, 400, v.error);
-    db.prepare(
+    await db.prepare(
       `UPDATE suppliers SET name=?, contact=?, phone=?, email=?, lead_days=?, notes=?, active=? WHERE id=?`
     ).run(v.name, v.contact, v.phone, v.email, v.lead_days, v.notes, v.active, cur.id);
-    audit(req.user, 'SUPPLIER_UPDATE', v.name, undefined, cur.premises_id);
-    res.json({ supplier: db.prepare('SELECT * FROM suppliers WHERE id = ?').get(cur.id) });
+    await audit(req.user, 'SUPPLIER_UPDATE', v.name, undefined, cur.premises_id);
+    res.json({ supplier: await db.prepare('SELECT * FROM suppliers WHERE id = ?').get(cur.id) });
   });
 
   /** Link an item to a supplier and set how it is bought (pack size). */
-  app.patch('/api/procurement/items/:id', requireBackOffice, (req, res) => {
-    const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
+  app.patch('/api/procurement/items/:id', requireBackOffice, async (req, res) => {
+    const item = await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(Number(req.params.id));
     if (!item) return fail(res, 404, 'Item not found');
     if (!mayTouch(req, item.premises_id)) return fail(res, 403, 'That item belongs to another premises');
     const b = req.body || {};
@@ -155,7 +155,7 @@ module.exports = function register(app, ctx) {
     if (b.supplier_id !== undefined) {
       if (b.supplier_id === null || b.supplier_id === '') supplierId = null;
       else {
-        const s = db.prepare('SELECT * FROM suppliers WHERE id = ? AND premises_id = ?')
+        const s = await db.prepare('SELECT * FROM suppliers WHERE id = ? AND premises_id = ?')
           .get(Number(b.supplier_id), item.premises_id);
         if (!s) return fail(res, 400, 'Supplier not found for this premises');
         supplierId = s.id;
@@ -165,10 +165,10 @@ module.exports = function register(app, ctx) {
     if (!(pack > 0) || pack > 100000) return fail(res, 400, 'Pack size must be greater than zero');
     const low = b.low_stock_at !== undefined ? Number(b.low_stock_at) : item.low_stock_at;
     if (!(low >= 0)) return fail(res, 400, 'Low-stock level cannot be negative');
-    db.prepare('UPDATE menu_items SET supplier_id = ?, pack_size = ?, low_stock_at = ?, track_stock = 1 WHERE id = ?')
+    await db.prepare('UPDATE menu_items SET supplier_id = ?, pack_size = ?, low_stock_at = ?, track_stock = 1 WHERE id = ?')
       .run(supplierId, pack, low, item.id);
-    audit(req.user, 'ITEM_SUPPLIER', `${item.name} supplier=${supplierId || 'none'} pack=${pack}`, undefined, item.premises_id);
-    res.json({ item: db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
+    await audit(req.user, 'ITEM_SUPPLIER', `${item.name} supplier=${supplierId || 'none'} pack=${pack}`, undefined, item.premises_id);
+    res.json({ item: await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(item.id) });
   });
 
   /* ================================================================== */
@@ -180,12 +180,12 @@ module.exports = function register(app, ctx) {
    * product that has just taken off (or died) is noticed within the week
    * without one bad day swinging the order.
    */
-  function computeSuggestions(scope, { cover }) {
+  async function computeSuggestions(scope, { cover }) {
     const s = clause(scope, 'm.premises_id');
     const today = bizDate();
     const d7 = addDays(today, -7);
     const d28 = addDays(today, -28);
-    const items = db.prepare(
+    const items = await db.prepare(
       `SELECT m.id, m.premises_id, m.category, m.name, m.sku, m.cost, m.price, m.stock_qty,
               m.low_stock_at, m.supplier_id, m.pack_size, p.code AS premises_code,
               sp.name AS supplier_name, sp.lead_days,
@@ -246,10 +246,10 @@ module.exports = function register(app, ctx) {
     return out;
   }
 
-  app.get('/api/procurement/suggestions', requireBackOffice, (req, res) => {
+  app.get('/api/procurement/suggestions', requireBackOffice, async (req, res) => {
     const scope = premisesFor(req, req.query.premises_id);
     const cover = Math.max(1, Math.min(60, Math.round(Number(req.query.cover) || 7)));
-    const rows = computeSuggestions(scope, { cover });
+    const rows = await computeSuggestions(scope, { cover });
     res.json({
       cover_days: cover,
       generated_at: nowISO(),
@@ -264,23 +264,23 @@ module.exports = function register(app, ctx) {
     });
   });
 
-  app.get('/api/procurement/summary', requireBackOffice, (req, res) => {
+  app.get('/api/procurement/summary', requireBackOffice, async (req, res) => {
     const scope = premisesFor(req, req.query.premises_id);
     const s = clause(scope, 'o.premises_id');
-    const open = db.prepare(
+    const open = await db.prepare(
       `SELECT o.status, COUNT(*) AS c, COALESCE(SUM(o.total), 0) AS v FROM purchase_orders o
        WHERE ${s.sql} AND o.status IN ('draft','ordered','partial') GROUP BY o.status`
     ).all(...s.params);
-    const overdue = db.prepare(
+    const overdue = (await db.prepare(
       `SELECT COUNT(*) AS c FROM purchase_orders o WHERE ${s.sql}
        AND o.status IN ('ordered','partial') AND o.expected_on IS NOT NULL AND o.expected_on < ?`
-    ).get(...s.params, bizDate()).c;
-    const spend30 = db.prepare(
+    ).get(...s.params, bizDate())).c;
+    const spend30 = (await db.prepare(
       `SELECT COALESCE(SUM(l.qty_received * l.unit_cost), 0) AS v
        FROM purchase_order_lines l JOIN purchase_orders o ON o.id = l.po_id
        WHERE ${s.sql} AND o.created_at >= ?`
-    ).get(...s.params, new Date(Date.now() - 30 * 86400000).toISOString()).v;
-    const sug = computeSuggestions(scope, { cover: 7 });
+    ).get(...s.params, new Date(Date.now() - 30 * 86400000).toISOString())).v;
+    const sug = await computeSuggestions(scope, { cover: 7 });
     const by = (k) => open.find((r) => r.status === k) || { c: 0, v: 0 };
     res.json({
       draft: by('draft').c,
@@ -298,12 +298,12 @@ module.exports = function register(app, ctx) {
   /* Purchase orders                                                     */
   /* ================================================================== */
 
-  function cleanLines(rawLines, premisesId, supplierId) {
+  async function cleanLines(rawLines, premisesId, supplierId) {
     if (!Array.isArray(rawLines) || !rawLines.length) return { error: 'Add at least one line' };
     const seen = new Set();
     const lines = [];
     for (const l of rawLines) {
-      const item = db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
+      const item = await db.prepare('SELECT * FROM menu_items WHERE id = ? AND premises_id = ?')
         .get(Number(l.menu_item_id), premisesId);
       if (!item) return { error: `Item ${l.menu_item_id} is not on this premises' menu` };
       if (seen.has(item.id)) return { error: `${item.name} appears twice` };
@@ -317,40 +317,40 @@ module.exports = function register(app, ctx) {
     return { lines };
   }
 
-  function writeLines(poId, lines) {
-    db.prepare('DELETE FROM purchase_order_lines WHERE po_id = ?').run(poId);
+  async function writeLines(poId, lines) {
+    await db.prepare('DELETE FROM purchase_order_lines WHERE po_id = ?').run(poId);
     const ins = db.prepare(
       `INSERT INTO purchase_order_lines (po_id, menu_item_id, name, qty_ordered, unit_cost) VALUES (?,?,?,?,?)`
     );
     let total = 0;
     for (const l of lines) {
-      ins.run(poId, l.item.id, l.item.name, l.qty, l.cost);
+      await ins.run(poId, l.item.id, l.item.name, l.qty, l.cost);
       total += l.qty * l.cost;
     }
-    db.prepare('UPDATE purchase_orders SET total = ? WHERE id = ?').run(r2(total), poId);
+    await db.prepare('UPDATE purchase_orders SET total = ? WHERE id = ?').run(r2(total), poId);
   }
 
-  function createPo(req, premisesId, supplier, rawLines, extra = {}) {
-    const clean = cleanLines(rawLines, premisesId, supplier.id);
+  async function createPo(req, premisesId, supplier, rawLines, extra = {}) {
+    const clean = await cleanLines(rawLines, premisesId, supplier.id);
     if (clean.error) return clean;
     let expected = extra.expected_on && /^\d{4}-\d{2}-\d{2}$/.test(extra.expected_on) ? extra.expected_on : null;
     if (!expected) expected = addDays(bizDate(), supplier.lead_days || 0);
-    const id = db.transaction(() => {
-      const poId = db.prepare(
+    const id = await db.transaction(async () => {
+      const poId = (await db.prepare(
         `INSERT INTO purchase_orders (po_no, premises_id, supplier_id, status, created_by, created_at, expected_on, note)
          VALUES (?,?,?,?,?,?,?,?)`
-      ).run(nextPoNo(premisesId), premisesId, supplier.id, 'draft', req.user.id, nowISO(), expected,
-        String(extra.note || '').slice(0, 300) || null).lastInsertRowid;
-      writeLines(poId, clean.lines);
+      ).run(await nextPoNo(premisesId), premisesId, supplier.id, 'draft', req.user.id, nowISO(), expected,
+        String(extra.note || '').slice(0, 300) || null)).lastInsertRowid;
+      await writeLines(poId, clean.lines);
       return poId;
     })();
     return { id };
   }
 
-  app.get('/api/procurement/orders', requireBackOffice, (req, res) => {
+  app.get('/api/procurement/orders', requireBackOffice, async (req, res) => {
     const s = clause(premisesFor(req, req.query.premises_id), 'o.premises_id');
     const status = PO_STATES.includes(req.query.status) ? req.query.status : null;
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT o.*, sp.name AS supplier_name, p.code AS premises_code,
          (SELECT COUNT(*) FROM purchase_order_lines l WHERE l.po_id = o.id) AS line_count
        FROM purchase_orders o JOIN suppliers sp ON sp.id = o.supplier_id JOIN premises p ON p.id = o.premises_id
@@ -362,31 +362,31 @@ module.exports = function register(app, ctx) {
     })));
   });
 
-  app.get('/api/procurement/orders/:id', requireBackOffice, (req, res) => {
-    const po = loadPo(req, res);
-    if (po) res.json(poView(po));
+  app.get('/api/procurement/orders/:id', requireBackOffice, async (req, res) => {
+    const po = await loadPo(req, res);
+    if (po) res.json(await poView(po));
   });
 
-  app.post('/api/procurement/orders', requireBackOffice, (req, res) => {
+  app.post('/api/procurement/orders', requireBackOffice, async (req, res) => {
     const b = req.body || {};
-    const supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(Number(b.supplier_id));
+    const supplier = await db.prepare('SELECT * FROM suppliers WHERE id = ?').get(Number(b.supplier_id));
     if (!supplier) return fail(res, 400, 'Choose a supplier');
     if (!mayTouch(req, supplier.premises_id)) return fail(res, 403, 'That supplier belongs to another premises');
-    const r = createPo(req, supplier.premises_id, supplier, b.lines, b);
+    const r = await createPo(req, supplier.premises_id, supplier, b.lines, b);
     if (r.error) return fail(res, 400, r.error);
-    const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(r.id);
-    audit(req.user, 'PO_CREATE', `${po.po_no} ${supplier.name}`, po.total, po.premises_id);
-    res.json(poView(po));
+    const po = await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(r.id);
+    await audit(req.user, 'PO_CREATE', `${po.po_no} ${supplier.name}`, po.total, po.premises_id);
+    res.json(await poView(po));
   });
 
   /** One click: turn the reorder suggestions into one draft PO per supplier. */
-  app.post('/api/procurement/orders/auto', requireBackOffice, (req, res) => {
+  app.post('/api/procurement/orders/auto', requireBackOffice, async (req, res) => {
     const b = req.body || {};
     const scope = premisesFor(req, b.premises_id);
     if (scope === null) return fail(res, 400, 'Choose a premises first');
     const cover = Math.max(1, Math.min(60, Math.round(Number(b.cover) || 7)));
     const only = Array.isArray(b.item_ids) && b.item_ids.length ? new Set(b.item_ids.map(Number)) : null;
-    const rows = computeSuggestions(scope, { cover })
+    const rows = (await computeSuggestions(scope, { cover }))
       .filter((r) => r.suggested_qty > 0 && (!only || only.has(r.id)));
 
     const groups = new Map();
@@ -398,59 +398,59 @@ module.exports = function register(app, ctx) {
     }
     const created = [];
     for (const [supplierId, lines] of groups) {
-      const supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(supplierId);
+      const supplier = await db.prepare('SELECT * FROM suppliers WHERE id = ?').get(supplierId);
       if (!supplier || !supplier.active) { skipped.push(...lines.map((l) => `item ${l.menu_item_id}`)); continue; }
-      const r = createPo(req, scope, supplier, lines, { note: `Auto-drafted from reorder suggestions (${cover}-day cover)` });
+      const r = await createPo(req, scope, supplier, lines, { note: `Auto-drafted from reorder suggestions (${cover}-day cover)` });
       if (r.error) { skipped.push(`${supplier.name}: ${r.error}`); continue; }
-      const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(r.id);
-      audit(req.user, 'PO_CREATE', `${po.po_no} ${supplier.name} (auto)`, po.total, scope);
+      const po = await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(r.id);
+      await audit(req.user, 'PO_CREATE', `${po.po_no} ${supplier.name} (auto)`, po.total, scope);
       created.push({ id: po.id, po_no: po.po_no, supplier: supplier.name, total: po.total, lines: lines.length });
     }
     res.json({ created, skipped });
   });
 
-  app.patch('/api/procurement/orders/:id', requireBackOffice, (req, res) => {
-    const po = loadPo(req, res);
+  app.patch('/api/procurement/orders/:id', requireBackOffice, async (req, res) => {
+    const po = await loadPo(req, res);
     if (!po) return;
     if (po.status !== 'draft') return fail(res, 409, 'Only draft orders can be edited');
     const b = req.body || {};
-    db.transaction(() => {
+    await db.transaction(async () => {
       if (b.lines !== undefined) {
-        const supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(po.supplier_id);
-        const clean = cleanLines(b.lines, po.premises_id, supplier.id);
+        const supplier = await db.prepare('SELECT * FROM suppliers WHERE id = ?').get(po.supplier_id);
+        const clean = await cleanLines(b.lines, po.premises_id, supplier.id);
         if (clean.error) throw new Error(clean.error);
-        writeLines(po.id, clean.lines);
+        await writeLines(po.id, clean.lines);
       }
       if (b.expected_on !== undefined) {
         const e = /^\d{4}-\d{2}-\d{2}$/.test(String(b.expected_on)) ? b.expected_on : null;
-        db.prepare('UPDATE purchase_orders SET expected_on = ? WHERE id = ?').run(e, po.id);
+        await db.prepare('UPDATE purchase_orders SET expected_on = ? WHERE id = ?').run(e, po.id);
       }
       if (b.note !== undefined) {
-        db.prepare('UPDATE purchase_orders SET note = ? WHERE id = ?')
+        await db.prepare('UPDATE purchase_orders SET note = ? WHERE id = ?')
           .run(String(b.note).slice(0, 300) || null, po.id);
       }
     })();
-    res.json(poView(db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(po.id)));
+    res.json(await poView(await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(po.id)));
   });
 
-  app.post('/api/procurement/orders/:id/send', requireBackOffice, (req, res) => {
-    const po = loadPo(req, res);
+  app.post('/api/procurement/orders/:id/send', requireBackOffice, async (req, res) => {
+    const po = await loadPo(req, res);
     if (!po) return;
     if (po.status !== 'draft') return fail(res, 409, 'Only draft orders can be sent');
-    const n = db.prepare('SELECT COUNT(*) AS c FROM purchase_order_lines WHERE po_id = ?').get(po.id).c;
+    const n = (await db.prepare('SELECT COUNT(*) AS c FROM purchase_order_lines WHERE po_id = ?').get(po.id)).c;
     if (!n) return fail(res, 400, 'This order has no lines');
-    db.prepare(`UPDATE purchase_orders SET status = 'ordered', ordered_at = ? WHERE id = ?`).run(nowISO(), po.id);
-    audit(req.user, 'PO_ORDERED', po.po_no, po.total, po.premises_id);
-    res.json(poView(db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(po.id)));
+    await db.prepare(`UPDATE purchase_orders SET status = 'ordered', ordered_at = ? WHERE id = ?`).run(nowISO(), po.id);
+    await audit(req.user, 'PO_ORDERED', po.po_no, po.total, po.premises_id);
+    res.json(await poView(await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(po.id)));
   });
 
-  app.post('/api/procurement/orders/:id/cancel', requireBackOffice, (req, res) => {
-    const po = loadPo(req, res);
+  app.post('/api/procurement/orders/:id/cancel', requireBackOffice, async (req, res) => {
+    const po = await loadPo(req, res);
     if (!po) return;
     if (!['draft', 'ordered'].includes(po.status)) return fail(res, 409, 'This order can no longer be cancelled');
-    db.prepare(`UPDATE purchase_orders SET status = 'cancelled' WHERE id = ?`).run(po.id);
-    audit(req.user, 'PO_CANCEL', po.po_no, po.total, po.premises_id);
-    res.json(poView(db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(po.id)));
+    await db.prepare(`UPDATE purchase_orders SET status = 'cancelled' WHERE id = ?`).run(po.id);
+    await audit(req.user, 'PO_CANCEL', po.po_no, po.total, po.premises_id);
+    res.json(await poView(await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(po.id)));
   });
 
   /**
@@ -458,8 +458,8 @@ module.exports = function register(app, ctx) {
    * payment_method?, reference? }. Each received unit becomes a stock
    * movement; item cost becomes the moving average so margins stay honest.
    */
-  app.post('/api/procurement/orders/:id/receive', requireBackOffice, (req, res) => {
-    const po = loadPo(req, res);
+  app.post('/api/procurement/orders/:id/receive', requireBackOffice, async (req, res) => {
+    const po = await loadPo(req, res);
     if (!po) return;
     if (!['ordered', 'partial'].includes(po.status)) return fail(res, 409, 'Send the order to the supplier before receiving');
     const b = req.body || {};
@@ -469,7 +469,7 @@ module.exports = function register(app, ctx) {
     const getLine = db.prepare('SELECT * FROM purchase_order_lines WHERE id = ? AND po_id = ?');
     const work = [];
     for (const r of incoming) {
-      const line = getLine.get(Number(r.line_id), po.id);
+      const line = await getLine.get(Number(r.line_id), po.id);
       if (!line) return fail(res, 400, 'Unknown order line');
       const qty = Number(r.qty);
       if (!(qty >= 0)) return fail(res, 400, `Invalid quantity for ${line.name}`);
@@ -480,59 +480,59 @@ module.exports = function register(app, ctx) {
     }
     if (!work.length) return fail(res, 400, 'Nothing received');
 
-    const supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(po.supplier_id);
+    const supplier = await db.prepare('SELECT * FROM suppliers WHERE id = ?').get(po.supplier_id);
     let value = 0;
-    const result = db.transaction(() => {
+    const result = await db.transaction(async () => {
       for (const w of work) {
-        const item = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(w.line.menu_item_id);
+        const item = await db.prepare('SELECT * FROM menu_items WHERE id = ?').get(w.line.menu_item_id);
         const stock = Number(item.stock_qty);
         const balance = r3(stock + w.qty);
         const avg = balance > 0
           ? money((Math.max(0, stock) * (Number(item.cost) || 0) + w.qty * w.cost) / (Math.max(0, stock) + w.qty))
           : w.cost;
-        db.prepare('UPDATE menu_items SET stock_qty = ?, cost = ?, track_stock = 1 WHERE id = ?')
+        await db.prepare('UPDATE menu_items SET stock_qty = ?, cost = ?, track_stock = 1 WHERE id = ?')
           .run(balance, avg, item.id);
-        db.prepare(
+        await db.prepare(
           `INSERT INTO stock_movements (premises_id, menu_item_id, delta, balance, reason, reference, user_id, at)
            VALUES (?,?,?,?,?,?,?,?)`
         ).run(po.premises_id, item.id, w.qty, balance, 'purchase', po.po_no, req.user.id, nowISO());
-        db.prepare('UPDATE purchase_order_lines SET qty_received = qty_received + ?, unit_cost = ? WHERE id = ?')
+        await db.prepare('UPDATE purchase_order_lines SET qty_received = qty_received + ?, unit_cost = ? WHERE id = ?')
           .run(w.qty, w.cost, w.line.id);
         value += w.qty * w.cost;
       }
-      const lines = db.prepare('SELECT qty_ordered, qty_received, unit_cost FROM purchase_order_lines WHERE po_id = ?')
+      const lines = await db.prepare('SELECT qty_ordered, qty_received, unit_cost FROM purchase_order_lines WHERE po_id = ?')
         .all(po.id);
       const complete = lines.every((l) => l.qty_received + 1e-9 >= l.qty_ordered);
       const total = r2(lines.reduce((t, l) => t + l.qty_ordered * l.unit_cost, 0));
-      db.prepare('UPDATE purchase_orders SET status = ?, received_at = ?, total = ? WHERE id = ?')
+      await db.prepare('UPDATE purchase_orders SET status = ?, received_at = ?, total = ? WHERE id = ?')
         .run(complete ? 'received' : 'partial', nowISO(), total, po.id);
 
       let expenseId = null;
       if (b.pay && value > 0) {
         const method = ['cash', 'card', 'mobile', 'transfer'].includes(b.payment_method) ? b.payment_method : 'transfer';
-        expenseId = db.prepare(
+        expenseId = (await db.prepare(
           `INSERT INTO expenses (premises_id, biz_date, category, supplier, description, amount,
              payment_method, reference, created_by, created_at)
            VALUES (?,?,?,?,?,?,?,?,?,?)`
         ).run(po.premises_id, bizDate(), 'Stock purchases', supplier.name,
           `Goods received on ${po.po_no}`, r2(value), method,
-          String(b.reference || '').slice(0, 60) || po.po_no, req.user.id, nowISO()).lastInsertRowid;
-        db.prepare('UPDATE purchase_orders SET paid = paid + 1 WHERE id = ?').run(po.id);
+          String(b.reference || '').slice(0, 60) || po.po_no, req.user.id, nowISO())).lastInsertRowid;
+        await db.prepare('UPDATE purchase_orders SET paid = paid + 1 WHERE id = ?').run(po.id);
       }
       return { complete, expenseId };
     })();
 
-    audit(req.user, 'PO_RECEIVE', `${po.po_no} ${result.complete ? 'complete' : 'partial'}`, r2(value), po.premises_id);
-    res.json({ ...poView(db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(po.id)),
+    await audit(req.user, 'PO_RECEIVE', `${po.po_no} ${result.complete ? 'complete' : 'partial'}`, r2(value), po.premises_id);
+    res.json({ ...await poView(await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(po.id)),
       received_now: r2(value), expense_id: result.expenseId });
   });
 
   /* ------------------------ printable purchase order ------------------ */
 
-  app.get('/procurement/po/:id', requireBackOffice, (req, res) => {
-    const po = loadPo(req, { status: () => ({ json: () => res.status(404).send('Not found') }) });
+  app.get('/procurement/po/:id', requireBackOffice, async (req, res) => {
+    const po = await loadPo(req, { status: () => ({ json: () => res.status(404).send('Not found') }) });
     if (!po) return;
-    const v = poView(po);
+    const v = await poView(po);
     const sym = esc(v.currency_symbol || '$');
     const rows = v.lines.map((l) => `<tr><td>${esc(l.name)}</td><td class="n">${l.qty_ordered}</td>
       <td class="n">${sym}${l.unit_cost.toFixed(2)}</td><td class="n">${sym}${(l.qty_ordered * l.unit_cost).toFixed(2)}</td></tr>`).join('');

@@ -11,27 +11,27 @@
 const { makeSalt, hashSecret, nowISO } = require('./helpers');
 const { getVertical } = require('./verticals');
 
-function ensureDemo(db) {
+async function ensureDemo(db) {
   if (String(process.env.DEMO_LOGIN || 'on').toLowerCase() === 'off') return;
-  if (db.prepare("SELECT 1 FROM users WHERE username = 'demo'").get()) return;
+  if (await db.prepare("SELECT 1 FROM users WHERE username = 'demo'").get()) return;
 
   const pin = String(process.env.DEMO_PIN || '1234');
   const vertical = getVertical('fastfood');
   const now = nowISO();
 
-  db.transaction(() => {
-    let brand = db.prepare("SELECT id, name FROM brands WHERE name = 'Demo Store'").get();
+  await db.transaction(async () => {
+    let brand = await db.prepare("SELECT id, name FROM brands WHERE name = 'Demo Store'").get();
     if (!brand) {
-      const r = db.prepare(
+      const r = await db.prepare(
         `INSERT INTO brands (name, business_type, color, tagline, created_at)
          VALUES ('Demo Store','fastfood','#ff7a18','Try the till - demo data only',?)`
       ).run(now);
       brand = { id: r.lastInsertRowid, name: 'Demo Store' };
     }
 
-    let prem = db.prepare("SELECT id FROM premises WHERE code = 'DEMO'").get();
+    let prem = await db.prepare("SELECT id FROM premises WHERE code = 'DEMO'").get();
     if (!prem) {
-      const r = db.prepare(
+      const r = await db.prepare(
         `INSERT INTO premises (code, name, brand, city, active, created_at, business_type, currency,
           currency_symbol, tax_rate, tax_inclusive, service_charge_rate, table_count, order_types,
           loyalty_rate, brand_id)
@@ -44,14 +44,15 @@ function ensureDemo(db) {
         `INSERT INTO menu_items (premises_id, category, name, price, sort, sku, cost, stock_qty, low_stock_at, track_stock)
          VALUES (?,?,?,?,?,?,?,?,?,?)`
       );
-      vertical.items.forEach((row, i) => {
+      for (let i = 0; i < vertical.items.length; i++) {
+        const row = vertical.items[i];
         const meta = row.length >= 6;
-        ins.run(prem.id, row[0], row[1], row[2], i, meta ? row[5] : null, meta ? row[3] : 0, 0, 5, 0);
-      });
+        await ins.run(prem.id, row[0], row[1], row[2], i, meta ? row[5] : null, meta ? row[3] : 0, 0, 5, 0);
+      }
     }
 
     const salt = makeSalt();
-    db.prepare(
+    await db.prepare(
       `INSERT INTO users (username, full_name, role, premises_id, secret_hash, salt, active, theme, created_at)
        VALUES ('demo','Demo Operator','operator',?,?,?,1,'midnight',?)`
     ).run(prem.id, hashSecret(pin, salt), salt, now);

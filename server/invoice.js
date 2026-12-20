@@ -54,13 +54,6 @@ function barcodeSvg(text, height) {
   return `<svg class="bc" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Barcode ${s.replace(/"/g, '')}"><rect width="${width}" height="${height}" fill="#fff"/><g fill="#000">${bars}</g></svg>`;
 }
 
-function ensureColumns(db) {
-  try {
-    const cols = db.prepare('PRAGMA table_info(premises)').all().map((c) => c.name);
-    if (cols.length && !cols.includes('tax_number')) db.exec('ALTER TABLE premises ADD COLUMN tax_number TEXT');
-  } catch (e) { console.error('[til] invoice columns:', e.message); }
-}
-
 const esc = (s) => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -264,4 +257,4 @@ ${opts.auto ? '<script src="/po-print.js"></script>' : ''}
 </body></html>`;
 }
 
-module.exports = { render, qrSvg, barcodeSvg, ensureColumns, fmtDate };
+module.exports = { render, qrSvg, barcodeSvg, fmtDate };
