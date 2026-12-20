@@ -1064,6 +1064,7 @@ function renderKitchen(rows) {
           <span class="kt-ref">${esc(r.ref)}</span>
           <span class="kt-time">${new Date(r.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · ${mins}m</span>
         </div>
+        ${r.table_no ? `<div class="kt-table">Table ${esc(r.table_no)}${r.tab_id ? ' · tab' : ''}</div>` : ''}
         <div class="kt-items">
           ${r.items.map((i) => `<div class="kt-item"><span class="kt-qty">${i.qty}×</span><span>${esc(i.name)}</span></div>`).join('')}
         </div>
