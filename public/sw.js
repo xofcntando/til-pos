@@ -2,13 +2,13 @@
    offline still opens the till. Sales themselves are queued by offline.js. */
 'use strict';
 
-const VERSION = 'ntando-v7-beta1';
+const VERSION = 'ntando-v8';
 const SHELL = `${VERSION}-shell`;
 const DATA = `${VERSION}-data`;
 
 const SHELL_FILES = [
   '/', '/index.html', '/styles.css', '/v3.css', '/v4.css', '/v5.css', '/v6.css', '/v7.css', '/v6.js', '/v7.js', '/v7-boot.js',
-  '/app.js', '/v3.js', '/v4.js', '/v5.js', '/offline.js', '/printer.js', '/status.js', '/ready.js', '/staff.js',
+  '/v8.css', '/v8.js', '/app.js', '/v3.js', '/v4.js', '/v5.js', '/v6.js', '/v7.js', '/v8.js', '/offline.js', '/printer.js', '/status.js', '/ready.js', '/staff.js',
   '/logo.svg', '/logo-mark.svg', '/manifest.webmanifest', '/icons/icon-192.png'
 ];
 
@@ -43,7 +43,7 @@ self.addEventListener('fetch', (e) => {
     if (CACHEABLE_API.some((r) => r.test(url.pathname))) e.respondWith(networkFirst(req, DATA));
     return;
   }
-  if (url.pathname === '/pricing' || url.pathname === '/pricing.json' || url.pathname.startsWith('/invoice/') || url.pathname.startsWith('/procurement/')) return;
+  if (url.pathname === '/pricing' || url.pathname === '/pricing.json' || url.pathname.startsWith('/invoice/') || url.pathname.startsWith('/r/') || url.pathname.startsWith('/procurement/')) return;
 
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).catch(() => caches.match('/index.html')));
