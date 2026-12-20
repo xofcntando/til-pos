@@ -409,7 +409,9 @@ app.post('/api/shift/open', requireRole('operator'), (req, res) => {
   res.json({ shift: db.prepare('SELECT * FROM shifts WHERE id = ?').get(info.lastInsertRowid) });
 });
 
-try { db.exec('ALTER TABLE shifts ADD COLUMN counts_json TEXT'); } catch (e) { /* column exists */ }
+['counts_json TEXT', 'mobile_expected REAL', 'mobile_counted REAL', 'mobile_variance REAL'].forEach((c) => {
+  try { db.exec('ALTER TABLE shifts ADD COLUMN ' + c); } catch (e) { /* column exists */ }
+});
 const COUNT_KEYS = ['USD_CASH', 'ZIG_CASH', 'ZAR_CASH', 'CARD_VISA', 'INNBUCKS', 'ECOCASH', 'ONEMONEY'];
 app.post('/api/shift/close', requireRole('operator'), (req, res) => {
   const shift = db.prepare(
@@ -422,7 +424,9 @@ app.post('/api/shift/close', requireRole('operator'), (req, res) => {
   const t = app.locals.shiftTotals(shift);
   const mobileExpected = app.locals.methodTotals(shift.id).mobile;
   const mc = (req.body || {}).counted_mobile;
-  const mobileCounted = mc === undefined || mc === null || mc === '' ? null : money(Math.max(0, Number(mc) || 0));
+  let mobileCounted = mc === undefined || mc === null || mc === '' ? null : money(Math.max(0, Number(mc) || 0));
+  const wSum = ['INNBUCKS', 'ECOCASH', 'ONEMONEY'].reduce((a, k) => a + (Number(((req.body || {}).counts || {})[k]) || 0), 0);
+  if (mobileCounted === null && wSum > 0) mobileCounted = money(wSum);
   const mobileVar = mobileCounted === null ? null : money(mobileCounted - mobileExpected);
   const expected = t.expected;
   const variance = money(counted - expected);
@@ -433,6 +437,16 @@ app.post('/api/shift/close', requireRole('operator'), (req, res) => {
     if (rawCounts[k] !== undefined && rawCounts[k] !== '' && isFinite(n) && n >= 0) counts[k] = money(n);
   });
   counts.USD_CASH = counted;
+  const mix = app.locals.methodTotals(shift.id);
+  const walletKeys = ['INNBUCKS', 'ECOCASH', 'ONEMONEY'];
+  const walletCounted = money(walletKeys.reduce((a, k) => a + (counts[k] || 0), 0));
+  const anyWallet = walletKeys.some((k) => counts[k] !== undefined);
+  counts._card_expected = money(mix.card || 0);
+  counts._card_variance = counts.CARD_VISA !== undefined ? money(counts.CARD_VISA - (mix.card || 0)) : null;
+  counts._wallet_expected = money(mix.mobile || 0);
+  counts._wallet_variance = anyWallet ? money(walletCounted - (mix.mobile || 0)) : null;
+  if (counts._card_variance !== null && Math.abs(counts._card_variance) > 0.009) audit(req.user, 'CARD_VARIANCE', `card expected ${counts._card_expected.toFixed(2)} counted ${counts.CARD_VISA.toFixed(2)}`, counts._card_variance);
+  if (counts._wallet_variance !== null && Math.abs(counts._wallet_variance) > 0.009) audit(req.user, 'WALLET_VARIANCE', `wallets expected ${counts._wallet_expected.toFixed(2)} counted ${walletCounted.toFixed(2)}`, counts._wallet_variance);
   db.prepare('UPDATE shifts SET counts_json = ? WHERE id = ?').run(JSON.stringify(counts), shift.id);
   audit(req.user, 'SHIFT_COUNTS', Object.entries(counts).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', '), 0);
 
