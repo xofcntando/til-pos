@@ -178,6 +178,56 @@ New API: `GET /api/customers/accounts/summary`, `GET /api/customers/:id/ledger`,
 `GET /api/orders/:id/receipt`, `POST /api/orders/:id/receipt/share`,
 `GET /api/receipts/recent`, `GET /api/receipts/shares`, `GET /api/v8/status`.
 
+### Offline mode (v8 + offline)
+Ntando Till keeps working with no network — including the v8 features. The service worker precaches
+the whole app shell (all CSS/JS including `v8.css`, `v8.js`, `receipt-ui.js`, logos, manifest and
+icons) with a version bump, serves static assets cache-first, serves read-only API lists
+(menu, brands, premises, customers, tabs, kitchen tickets, back-office views) network-first with a
+cache fallback, and never caches API writes. A clear **Offline — showing last updated data** banner
+appears in the app, and the till keeps its Online/Offline/Syncing pill.
+
+**What works offline**
+- **Sign-in fallback.** A device that was already signed in can reopen the till, kitchen board or
+  back-office read-only views offline using a cached session (no PIN/password is stored; the server
+  still enforces real sessions when online). Signing out clears the cached session and read caches.
+- **Till sales** with every tender: cash, card, mobile, voucher, split payments, **store credit
+  (`account`)** and **pay later (`credit`)**, plus **loyalty point redemption** and tips. Receipts
+  and totals are computed on-device, marked **Pending sync**, and reconciled after replay. Offline
+  sales keep their original timestamp, attach to the open shift, and floor stock at zero instead of
+  refusing the sale (as v5 did). A shift can be opened offline too.
+- **Customer lookup** for customers already cached on the device (from a previous lookup or the
+  back-office customer list). Creating a brand-new customer needs a connection.
+- **Table tabs:** open a tab, add orders to it, add a tip, split the bill across payment methods and
+  close the tab offline. The optimistic receipt is shown as pending; the actions replay in order
+  (open → orders → close) and the tab, kitchen tickets and payments appear on the server.
+- **Kitchen board:** the last-known tickets are cached, and status bumps (new → preparing → ready)
+  are queued and replayed.
+- **Receipt sharing:** WhatsApp/SMS/copy share actions are queued with the order (or the offline
+  sale's client id) and sent when the connection returns.
+- **Back office:** views already loaded (dashboard, sales, customers, table tabs, receipts, etc.)
+  render from cache with the offline banner. Writes are disabled offline with a clear message.
+
+**What needs a connection**
+- The very first sign-in on a device (there is no cached session yet).
+- Creating a new customer, or any back-office write (menu, staff, premises, voids, refunds, cash-up,
+  settings, procurement, expenses).
+- Opening the server-rendered public receipt page `/r/<token>` or printable `/invoice/<token>`
+  (they show a clear “You are offline” page instead of failing silently). The QR code and digital
+  receipt link for an offline sale appear after it syncs.
+- Syncing the queue (it drains automatically when online).
+
+**Idempotency.** Replayed operations carry client ids: `orders.client_id` (checkout),
+`shifts.client_uuid`, `orders.client_uuid`, `table_tabs.client_uuid` / `close_uuid`,
+`receipt_shares.client_uuid`, all with partial unique indexes added in
+`supabase/migrations/0003_offline.sql`. Replaying the same sale, tab open, tab order, tab close,
+shift open, kitchen bump or receipt share returns the original result instead of double-booking.
+The IndexedDB outbox lives in the `til-offline` database (`sales` and `actions` stores) and replays
+strictly in order.
+
+New smoke test: `BASE=http://localhost:3000 node scripts/smoke-offline.js` (38 checks) proves replay
+idempotency for sales, shifts, tabs, tab orders, tab closes, kitchen bumps and receipt shares, plus
+offline receipt totals and zero-floored stock.
+
 ### Cross-cutting
 - **Hard premises isolation.** A user is bound to exactly one premises and the *server* — not
   the interface — refuses every request for another store. Query parameters like
@@ -838,6 +888,14 @@ BASE=http://localhost:3000 node scripts/smoke-v8.js
 ```
 
 Result on a clean database: **49 passed, 0 failed** (and `scripts/smoke-v6.js` still passes all 72).
+
+### Offline automated smoke test
+
+`scripts/smoke-offline.js` proves the replay idempotency that the offline queue relies on:
+same `client_id` / `client_uuid` twice = one order (with store credit, pay-later, split payments and
+tip), customer balance charged once, stock floors at zero, shift open replay, tab open/order/close
+replay with split payments + tip, kitchen bump replay, receipt share replay, and offline receipt
+totals reconciling. Result on a clean database: **38 passed, 0 failed**.
 
 ---
 
