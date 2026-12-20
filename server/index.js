@@ -390,7 +390,7 @@ app.get('/api/shift/current', requireRole('operator'), (req, res) => {
   if (!shift) return res.json({ shift: null });
   const t = app.locals.shiftTotals(shift);
   const mix = app.locals.methodTotals(shift.id);
-  res.json({ shift, totals: { orders: t.orders, sales: t.net, cash: t.cashSales, mobile: mix.mobile, card: mix.card, expected: t.expected, wallets: mix.wallets, foreign: mix.foreign } });
+  res.json({ shift, totals: { orders: t.orders, sales: t.net, cash: t.cashSales, mobile: mix.mobile, card: mix.card, expected: t.expected, wallets: mix.wallets, foreign: mix.foreign, cardZig: mix.cardZig } });
 });
 
 app.post('/api/shift/open', requireRole('operator'), (req, res) => {
@@ -435,7 +435,7 @@ app.post('/api/fx', requireRole('operator', 'manager', 'admin'), (req, res) => {
   audit(req.user, 'FX_RATE_SET', `1 USD = ${rate} ${c} (approved by ${approver.full_name})`, 0);
   res.json({ ok: true, currency: c, rate });
 });
-const COUNT_KEYS = ['USD_CASH', 'ZIG_CASH', 'ZAR_CASH', 'CARD_VISA', 'INNBUCKS', 'ECOCASH', 'ONEMONEY'];
+const COUNT_KEYS = ['CARD_ZIG', 'USD_CASH', 'ZIG_CASH', 'ZAR_CASH', 'CARD_VISA', 'INNBUCKS', 'ECOCASH', 'ONEMONEY'];
 app.post('/api/shift/close', requireRole('operator'), (req, res) => {
   const shift = db.prepare(
     `SELECT * FROM shifts WHERE operator_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
@@ -476,6 +476,9 @@ app.post('/api/shift/close', requireRole('operator'), (req, res) => {
     counts['_' + k + '_variance'] = counts[k] !== undefined ? money(counts[k] - e) : null;
     if (counts['_' + k + '_variance']) audit(req.user, k + '_VARIANCE', `${k} expected ${e.toFixed(2)} counted ${counts[k].toFixed(2)}`, counts['_' + k + '_variance']);
   });
+  counts._CARD_ZIG_expected = money(mix.cardZig || 0);
+  counts._CARD_ZIG_variance = counts.CARD_ZIG !== undefined ? money(counts.CARD_ZIG - (mix.cardZig || 0)) : null;
+  if (counts._CARD_ZIG_variance) audit(req.user, 'CARD_ZIG_VARIANCE', `card ZIG expected ${(mix.cardZig || 0).toFixed(2)} counted ${counts.CARD_ZIG.toFixed(2)}`, counts._CARD_ZIG_variance);
   counts._card_expected = money(mix.card || 0);
   counts._card_variance = counts.CARD_VISA !== undefined ? money(counts.CARD_VISA - (mix.card || 0)) : null;
   counts._wallet_expected = money(mix.mobile || 0);

@@ -860,7 +860,12 @@ module.exports = function register(app, ctx) {
     const get = (m) => money(rows.filter((r) => r.method === m)
       .reduce((s, r) => s + Number(r.amount), 0));
     const cash = get('cash');
-    const card = get('card');
+    const cardRows = db.prepare(
+      `SELECT COALESCE(op.currency,'USD') AS c, SUM(op.amount) AS a, SUM(op.orig_amount) AS oa FROM order_payments op JOIN orders o ON o.id = op.order_id
+       WHERE o.shift_id = ? AND o.status != 'void' AND op.method = 'card' GROUP BY COALESCE(op.currency,'USD')`
+    ).all(shiftId);
+    const card = money(cardRows.filter((r) => r.c === 'USD').reduce((a, r) => a + Number(r.a), 0));
+    const cardZig = money(cardRows.filter((r) => r.c === 'ZIG').reduce((a, r) => a + Number(r.oa || 0), 0));
     const wallets = { INNBUCKS: get('innbucks'), ECOCASH: get('ecocash'), ONEMONEY: get('onemoney') };
     const mobile = money(get('mobile') + wallets.INNBUCKS + wallets.ECOCASH + wallets.ONEMONEY);
     const other = money(rows.filter((r) => !['cash', 'card', 'mobile', 'ecocash', 'onemoney', 'innbucks']
@@ -871,7 +876,7 @@ module.exports = function register(app, ctx) {
     ).all(shiftId);
     const foreign = { ZIG: 0, ZAR: 0 };
     fx.forEach((r) => { foreign[r.c] = money(Number(r.a) || 0); });
-    return { cash, card, mobile, other, wallets, foreign };
+    return { cash, card, cardZig, mobile, other, wallets, foreign };
   }
 
   /* Denominations are optional but they are what makes a cash-up       */

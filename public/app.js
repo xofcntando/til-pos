@@ -616,7 +616,7 @@ async function showShiftPanel() {
   const expected = t.expected !== undefined ? t.expected : Math.round((s.opening_float + t.cash) * 100) / 100;
   const mobileExp = Number(t.mobile) || 0;
   const cardExp = Number(t.card) || 0;
-  const expMap = { ZIG_CASH: (t.foreign || {}).ZIG || 0, ZAR_CASH: (t.foreign || {}).ZAR || 0, CARD_VISA: cardExp, INNBUCKS: (t.wallets || {}).INNBUCKS || 0, ECOCASH: (t.wallets || {}).ECOCASH || 0, ONEMONEY: (t.wallets || {}).ONEMONEY || 0 };
+  const expMap = { ZIG_CASH: (t.foreign || {}).ZIG || 0, ZAR_CASH: (t.foreign || {}).ZAR || 0, CARD_VISA: cardExp, CARD_ZIG: Number(t.cardZig) || 0, INNBUCKS: (t.wallets || {}).INNBUCKS || 0, ECOCASH: (t.wallets || {}).ECOCASH || 0, ONEMONEY: (t.wallets || {}).ONEMONEY || 0 };
 
   const body = `
     <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:14px">
@@ -635,9 +635,9 @@ async function showShiftPanel() {
     </div>` : ''}
     <div class="field" style="margin-top:12px">
       <label>Record other money counted (leave blank if none)</label>
-      <div style="font-size:12px;color:var(--text-dim);margin:2px 0 8px">Card is counted in USD. ZiG and Rand cash are counted in their own currency.</div>
+      <div style="font-size:12px;color:var(--text-dim);margin:2px 0 8px">Card USD and Card ZiG are counted separately. ZiG and Rand cash are counted in their own currency.</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        ${[['ZIG_CASH','ZiG cash'],['ZAR_CASH','Rand (ZAR) cash'],['CARD_VISA','Visa / card total'],['INNBUCKS','InnBucks'],['ECOCASH','EcoCash'],['ONEMONEY','OneMoney']].map(([k, l]) => `<label style="font-size:11px;color:var(--text-dim)">${l} - expected ${expMap[k].toFixed(2)}<input class="input mono" data-count="${k}" type="number" min="0" step="0.01" placeholder="0.00" /></label>`).join('')}
+        ${[['ZIG_CASH','ZiG cash'],['ZAR_CASH','Rand (ZAR) cash'],['CARD_VISA','Visa / card (USD)'],['CARD_ZIG','Card (ZiG)'],['INNBUCKS','InnBucks'],['ECOCASH','EcoCash'],['ONEMONEY','OneMoney']].map(([k, l]) => `<label style="font-size:11px;color:var(--text-dim)">${l} - expected ${expMap[k].toFixed(2)}<input class="input mono" data-count="${k}" type="number" min="0" step="0.01" placeholder="0.00" /></label>`).join('')}
       </div>
     </div>
     <div class="field" style="margin-top:12px">
