@@ -9,6 +9,21 @@
  */
 
 const { TZ } = require('./helpers');
+const qrcode = require('qrcode-generator');
+
+/** QR code as inline SVG (error correction M). Returns '' if the text cannot be encoded. */
+function qrSvg(text) {
+  try {
+    const q = qrcode(0, 'M');
+    q.addData(String(text));
+    q.make();
+    const n = q.getModuleCount(), quiet = 2;
+    let d = '';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) d += `M${c + quiet},${r + quiet}h1v1h-1z`;
+    const size = n + quiet * 2;
+    return `<svg class="qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges" role="img" aria-label="QR code"><rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+  } catch (_) { return ''; }
+}
 
 const CODE128 = ('212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 ' +
   '122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 ' +
@@ -80,7 +95,7 @@ function render(data, opts) {
   const gross = Number(order.total) || 0, vat = Number(order.tax_amount) || 0;
   const net = premises.tax_inclusive ? gross - vat : (Number(order.subtotal) || 0) - (Number(order.discount) || 0);
   const footer = premises.receipt_footer || bc.receipt_footer || 'Thank you for your business.\nKeep this document for any queries.';
-  const link = opts.url || '';
+  const qr = opts.url ? qrSvg(opts.url) : '';
   const stamp = order.status === 'void' ? '<div class="stamp">VOID</div>'
     : (order.refunded > 0 ? `<div class="stamp">REFUNDED ${esc(m(order.refunded))}</div>` : '');
 
@@ -129,6 +144,7 @@ function render(data, opts) {
   .row span:last-child { text-align:right; white-space:nowrap; }
   .foot { text-align:center; margin-top:12px; line-height:1.6; white-space:pre-line; }
   .saved { text-align:center; font-weight:700; border:1px dashed #000; padding:4px; margin:8px 0; }
+  .qrbox { text-align:center; margin:10px 0 2px; } .qrbox .qr { width:30mm; height:30mm; } .qrbox small { display:block; font-size:8.5px; margin-top:2px; }
   .doc { text-align:center; font-weight:800; letter-spacing:.14em; margin:2px 0 6px; }`;
 
   const thermalCss = `
@@ -158,7 +174,7 @@ function render(data, opts) {
   .totals { margin-left:auto; width:300px; }
   .totals .row { font-size:13px; }
   .total { display:flex; justify-content:space-between; font-size:19px; font-weight:800; padding:8px 0; border-top:2px solid #111; margin-top:6px; }
-  .bc { width:260px; margin:18px 0 2px; } .refline { text-align:left; }
+  .bc { width:260px; margin:18px 0 2px; } .qrbox { text-align:left; } .qrbox .qr { width:34mm; height:34mm; } .a4codes { display:flex; align-items:flex-end; justify-content:space-between; gap:20px; margin-top:20px; } .refline { text-align:left; }
   .foot { text-align:left; font-size:12px; color:#444; border-top:1px solid #ddd; padding-top:12px; }
   .stamp { top:42%; font-size:48px; }
   @page { size:A4; margin:0; }
@@ -196,7 +212,8 @@ function render(data, opts) {
       ${paymentRows}${changeRow}${loyaltyRows}
     </div>
     ${saved > 0 ? `<div class="saved" style="max-width:300px">You saved ${m(saved)}</div>` : ''}
-    <div style="margin-top:20px">${barcodeSvg(order.ref, 46)}<div class="refline">${esc(order.ref)}</div></div>
+    <div class="a4codes"><div>${barcodeSvg(order.ref, 46)}<div class="refline">${esc(order.ref)}</div></div>
+      <div class="qrbox">${qr}<small>Scan to view this invoice online</small></div></div>
     <div class="foot">${esc(footer)}<br><br>Ntando Till - Till Operator System</div>`;
   } else {
     body = `${head}
@@ -221,6 +238,7 @@ function render(data, opts) {
     ${paymentRows}${changeRow}
     ${saved > 0 ? `<div class="saved">You saved ${m(saved)}</div>` : ''}
     ${loyaltyRows}
+    <div class="qrbox">${qr}<small>Scan to view this ${isTax ? 'invoice' : 'receipt'} online</small></div>
     ${barcodeSvg(order.ref, 46)}<div class="refline">${esc(order.ref)}</div>
     <div class="foot">${esc(footer)}<br><br>Ntando Till - Till Operator System</div>`;
   }
@@ -250,4 +268,4 @@ ${opts.auto ? '<script src="/po-print.js"></script>' : ''}
 </body></html>`;
 }
 
-module.exports = { render, barcodeSvg, ensureColumns, fmtDate };
+module.exports = { render, qrSvg, barcodeSvg, ensureColumns, fmtDate };
