@@ -15,7 +15,7 @@ registry, time-of-day price rules and a transactional notification outbox. See Â
 
 ## Demo video
 
-[Watch the 93-second walkthrough with voiceover](docs/demo/til-pos-demo.mp4) (also playable on the site at `/demo`). Multi-currency (USD, ZiG, ZAR) and InnBucks/EcoCash/OneMoney tenders are supported at the till and in the shift cash-up: sign in, open a shift, ring a sale, print a receipt/A4 invoice with QR code, close the shift with a cash-up, then the back office and pricing page. Demo login: Demo Store / Demo Operator / PIN 1234.
+[Watch the 99-second v7 walkthrough with voiceover](docs/demo/til-pos-demo.mp4) (also playable on the site at `/demo`). Multi-currency (USD, ZiG, ZAR) and InnBucks/EcoCash/OneMoney tenders are supported at the till and in the shift cash-up: sign in, open a shift, ring a sale, print a receipt/A4 invoice with QR code, close the shift with a cash-up, then the back office (dashboard, turnover, shifts), the v6 readiness screens (Intelligence with live floor + forecast + risk, Recipes & variance, Compliance) and the pricing page. Demo login: Demo Store / Demo Operator / PIN 1234.
 
 ## 1. What it does
 
