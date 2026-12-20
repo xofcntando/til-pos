@@ -663,11 +663,12 @@ app.get('/api/kitchen/orders', requireRole('kitchen', 'manager', 'admin'), async
 
   const rows = await db.prepare(
     `SELECT o.id, o.ref, o.created_at, o.total, o.kitchen_status, o.note,
+            o.table_no, o.tab_id, o.order_type,
             p.name AS premises, u.full_name AS operator
      FROM orders o
      JOIN premises p ON p.id = o.premises_id
      JOIN users u ON u.id = o.operator_id
-     WHERE o.premises_id = ? AND o.biz_date = ? AND o.status = 'paid'
+     WHERE o.premises_id = ? AND o.biz_date = ? AND o.status IN ('paid','tab')
        AND o.kitchen_status != 'served'
      ORDER BY o.id ASC LIMIT 100`
   ).all(pid, bizDate());
@@ -1306,6 +1307,19 @@ app.get('/api/invoice/:token', async (req, res) => {
 });
 
 const invoiceView = require('./invoice');
+const receiptView = require('./receipt');
+
+app.get('/r/:token', async (req, res) => {
+  const data = await loadInvoice(req.params.token);
+  if (!data) return res.status(404).send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:40px"><h1>404</h1><p>Receipt not found.</p></body>');
+  const base = `${req.get('x-forwarded-proto') || req.protocol}://${req.get('x-forwarded-host') || req.get('host')}`;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(receiptView.render(data, {
+    token: req.params.token,
+    url: `${base}/r/${encodeURIComponent(req.params.token)}`,
+    invoiceUrl: `${base}/invoice/${encodeURIComponent(req.params.token)}`
+  }));
+});
 
 app.get('/invoice/:token', async (req, res) => {
   const data = await loadInvoice(req.params.token);
@@ -1355,6 +1369,13 @@ require('./api5')(app, {
 require('./api6')(app, {
   db, requireAuth, requireRole, requireBackOffice, requireAdmin,
   scopeOf, audit, fail, money, bizDate, nowISO, TZ,
+  events: liveHub
+});
+
+/* v8: customer accounts, table tabs / split bills, digital receipts. */
+require('./api8')(app, {
+  db, requireAuth, requireRole, requireBackOffice, requireAdmin,
+  scopeOf, audit, fail, money, uid, bizDate, bizHour, nowISO, TZ,
   events: liveHub
 });
 
