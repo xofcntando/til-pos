@@ -103,14 +103,16 @@ function render(data, opts) {
     ${order.discount > 0 ? `<div class="row"><span>Discount${order.promo_code ? ' (' + esc(order.promo_code) + ')' : ''}</span><span>-${m(order.discount)}</span></div>` : ''}
     ${order.price_saving > 0 ? `<div class="row"><span>Price rule saving</span><span>-${m(order.price_saving)}</span></div>` : ''}
     ${order.service_charge > 0 ? `<div class="row"><span>Service charge</span><span>${m(order.service_charge)}</span></div>` : ''}
-    ${order.delivery_fee > 0 ? `<div class="row"><span>Delivery</span><span>${m(order.delivery_fee)}</span></div>` : ''}`;
+    ${order.delivery_fee > 0 ? `<div class="row"><span>Delivery</span><span>${m(order.delivery_fee)}</span></div>` : ''}
+    ${Number(order.tip || 0) > 0 ? `<div class="row"><span>Tip</span><span>${m(order.tip)}</span></div>` : ''}`;
   const vatRows = vat > 0 ? `
     <div class="row sm"><span>Net amount</span><span>${m(net)}</span></div>
     <div class="row sm"><span>VAT ${Number(premises.tax_rate) || 0}%${premises.tax_inclusive ? ' (incl.)' : ''}</span><span>${m(vat)}</span></div>` : '';
   const loyaltyRows = `
     ${order.loyalty_earned > 0 ? `<div class="row sm"><span>Points earned</span><span>+${order.loyalty_earned}</span></div>` : ''}
     ${order.loyalty_redeemed > 0 ? `<div class="row sm"><span>Points redeemed</span><span>-${order.loyalty_redeemed}</span></div>` : ''}
-    ${customer && customer.points != null ? `<div class="row sm"><span>Points balance</span><span>${customer.points}</span></div>` : ''}`;
+    ${customer && customer.points != null ? `<div class="row sm"><span>Points balance</span><span>${customer.points}</span></div>` : ''}
+    ${customer && customer.balance != null ? `<div class="row sm"><span>${Number(customer.balance) >= 0 ? 'Store credit' : 'Account owed'}</span><span>${m(Math.abs(Number(customer.balance)))}</span></div>` : ''}`;
 
   const css = `
   :root { --bc:${esc(bc.color)}; --bt:${esc(bc.text_color)}; }
