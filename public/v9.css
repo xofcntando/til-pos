@@ -156,3 +156,24 @@ html .cart-line { padding: 8px 11px; }
   html .topbar #netPill i { margin: 0; }
   html .topbar .tb-title .beta-logo-mark { display: none; }
 }
+
+/* ---------- v9 advanced: density, tools, help, animated total ---------- */
+.v9-tools { display: flex; gap: 6px; flex: 0 0 auto; }
+.v9-tools .theme-btn { cursor: pointer; }
+#v9Density { min-width: 84px; }
+html[data-density="compact"] .menu-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)) !important; gap: 8px !important; }
+html[data-density="compact"] .menu-card { min-height: 72px !important; padding: 9px 11px !important; border-radius: 12px; }
+html[data-density="compact"] .menu-card .mc-name { font-size: 13px !important; }
+html[data-density="compact"] .menu-card .mc-price { font-size: 13.5px !important; }
+html[data-density="compact"] .cart-line { padding: 6px 10px; }
+.v9-bump { animation: v9Bump .32s var(--v9-ease); }
+@keyframes v9Bump { 40% { transform: scale(1.06); color: var(--brand-2); } }
+.v9-help { width: min(420px, 100%); }
+.v9-help-list { padding: 6px 4px 8px; display: grid; gap: 4px; }
+.v9-help-list > div { display: flex; align-items: center; gap: 14px; padding: 9px 10px; border-radius: 10px; }
+.v9-help-list > div:hover { background: var(--panel-2); }
+.v9-help-list kbd { min-width: 64px; text-align: center; font: 700 12px var(--mono, monospace); padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--accent-soft); }
+.v9-help-list span { color: var(--text-dim); font-size: 14px; }
+@media (max-width: 1400px) { #v9Density { min-width: 36px; font-size: 0; } #v9Density::before { content: "▦"; font-size: 14px; } }
+@media (max-width: 1400px) { #v9Fs { display: none; } .v9-tools .theme-btn { padding: 0 9px; } }
+@media (max-width: 1400px) { #v9Help { display: none; } html .topbar .tb-premises { max-width: 120px; } }

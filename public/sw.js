@@ -3,13 +3,13 @@
    never cached; they are queued in IndexedDB by offline.js and replayed. */
 'use strict';
 
-const VERSION = 'ntando-v9-ui-1';
+const VERSION = 'ntando-v9-ui-2';
 const SHELL = `${VERSION}-shell`;
 const DATA = `${VERSION}-data`;
 
 const SHELL_FILES = [
   '/', '/index.html', '/demo.html',
-  '/styles.css', '/v3.css', '/v4.css', '/v5.css', '/v6.css', '/v7.css', '/v8.css', '/v9.css', '/demo.css', '/demo.js',
+  '/styles.css', '/v3.css', '/v4.css', '/v5.css', '/v6.css', '/v7.css', '/v8.css', '/v9.css', '/v9.js', '/demo.css', '/demo.js',
   '/v7-boot.js', '/app.js', '/v3.js', '/v4.js', '/v5.js', '/v6.js', '/v7.js', '/v8.js',
   '/offline.js', '/printer.js', '/status.js', '/ready.js', '/staff.js',
   '/invoice-ui.js', '/receipt-ui.js', '/po-print.js', '/po-print.css',
