@@ -38,7 +38,7 @@ const TABLES_WITH_ID = new Set([
   'expenses', 'turnover_targets', 'suppliers', 'purchase_orders', 'purchase_order_lines',
   'recipes', 'recipe_lines', 'stock_counts', 'stock_count_lines', 'price_rules',
   'devices', 'risk_events', 'notifications', 'audit_seals', 'forecast_cache',
-  'customer_ledger', 'table_tabs', 'receipt_shares'
+  'customer_ledger', 'table_tabs', 'receipt_shares', 'offline_sync_log'
 ]);
 
 function makePool() {
