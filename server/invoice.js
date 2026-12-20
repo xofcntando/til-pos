@@ -251,19 +251,15 @@ function render(data, opts) {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(docTitle)} ${esc(docNo)} - ${esc(premises.name)}</title>
 <style>${css}${format === 'a4' ? a4Css : thermalCss}</style></head><body>
-<div class="toolbar">
-  <button onclick="window.print()">Print</button>
+<div class="toolbar" data-path="${esc(base)}" data-share="${esc(decodeURIComponent(shareText))}">
+  <button id="pr">Print</button>
   ${fmtLink('80mm', '80mm')}${fmtLink('58mm', '58mm')}${fmtLink('a4', 'A4')}
   <button class="alt" id="cp">Copy link</button>
   <a class="alt" id="wa" href="#" target="_blank" rel="noopener">WhatsApp</a>
-  <button class="alt" onclick="window.close()">Close</button>
+  <button class="alt" id="cl">Close</button>
 </div>
 <div class="receipt brand-${bstyle}">${stamp}${body}</div>
-<script>
-(function(){var u=location.origin+${JSON.stringify(base)};
-document.getElementById('wa').href='https://wa.me/?text=${shareText}'+encodeURIComponent(u);
-document.getElementById('cp').onclick=function(){var b=this;(navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(function(){b.textContent='Copied'}).catch(function(){prompt('Copy link',u)})};})();
-</script>
+<script src="/invoice-ui.js"></script>
 ${opts.auto ? '<script src="/po-print.js"></script>' : ''}
 </body></html>`;
 }
