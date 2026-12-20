@@ -89,7 +89,7 @@ function addDays(dateStr, n) {
  * @param {object} [opts] { days, today, minVoids, voidRate, discountPct }
  * @returns {{events:Array, operators:Array, summary:object}}
  */
-function scan(db, premisesId, opts) {
+async function scan(db, premisesId, opts) {
   const o = opts || {};
   const days = Math.max(1, Math.min(180, Number(o.days) || 30));
   const today = o.today || new Date().toISOString().slice(0, 10);
@@ -119,7 +119,7 @@ function scan(db, premisesId, opts) {
 
   /* ------------------------- store baselines ------------------------- */
 
-  const store = db.prepare(
+  const store = await db.prepare(
     `SELECT COUNT(*) AS orders,
             COALESCE(SUM(total),0) AS revenue,
             COALESCE(AVG(total),0) AS avg_ticket,
@@ -132,7 +132,7 @@ function scan(db, premisesId, opts) {
 
   /* --------------------------- per operator -------------------------- */
 
-  const ops = db.prepare(
+  const ops = await db.prepare(
     `SELECT u.id, u.username, u.full_name,
             COUNT(o.id) AS orders,
             COALESCE(SUM(o.total),0) AS revenue,
@@ -212,7 +212,7 @@ function scan(db, premisesId, opts) {
 
   /* ---------------------- refund spike (per day) --------------------- */
 
-  const refundDays = db.prepare(
+  const refundDays = await db.prepare(
     `SELECT biz_date, COUNT(*) AS n, COALESCE(SUM(refunded),0) AS value
      FROM orders WHERE premises_id = ? AND biz_date BETWEEN ? AND ? AND refunded > 0
      GROUP BY biz_date ORDER BY biz_date`
@@ -237,7 +237,7 @@ function scan(db, premisesId, opts) {
 
   /* --------------------- cash variance per operator ------------------ */
 
-  const shifts = db.prepare(
+  const shifts = await db.prepare(
     `SELECT s.id, s.operator_id, s.variance, s.expected_cash, s.closed_at, u.username
      FROM shifts s JOIN users u ON u.id = s.operator_id
      WHERE s.premises_id = ? AND s.status = 'closed' AND s.biz_date BETWEEN ? AND ?
@@ -273,7 +273,7 @@ function scan(db, premisesId, opts) {
 
   /* ----------------------- duplicate-looking sales ------------------- */
 
-  const dupes = db.prepare(
+  const dupes = await db.prepare(
     `SELECT a.id, a.ref, a.total, a.created_at, a.operator_id, u.username,
             (SELECT COUNT(*) FROM order_items x WHERE x.order_id = a.id) AS lines
      FROM orders a JOIN users u ON u.id = a.operator_id
@@ -282,7 +282,7 @@ function scan(db, premisesId, opts) {
          SELECT 1 FROM orders b
          WHERE b.premises_id = a.premises_id AND b.id != a.id AND b.status != 'void'
            AND ABS(b.total - a.total) < 0.01
-           AND ABS(strftime('%s', b.created_at) - strftime('%s', a.created_at)) <= 120
+           AND ABS(EXTRACT(EPOCH FROM CAST(b.created_at AS timestamptz)) - EXTRACT(EPOCH FROM CAST(a.created_at AS timestamptz))) <= 120
            AND (SELECT COUNT(*) FROM order_items y WHERE y.order_id = b.id) =
                (SELECT COUNT(*) FROM order_items x WHERE x.order_id = a.id)
        )
@@ -310,12 +310,12 @@ function scan(db, premisesId, opts) {
 
   /* -------------------------- zero-price lines ----------------------- */
 
-  const zero = db.prepare(
+  const zero = await db.prepare(
     `SELECT o.operator_id, u.username, COUNT(*) AS n, COALESCE(SUM(oi.qty),0) AS qty
      FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN users u ON u.id = o.operator_id
      WHERE o.premises_id = ? AND o.biz_date BETWEEN ? AND ? AND oi.unit_price <= 0
        AND o.status != 'void'
-     GROUP BY o.operator_id`
+     GROUP BY o.operator_id, u.username`
   ).all(premisesId, from, today);
 
   for (const z of zero) {
@@ -333,7 +333,7 @@ function scan(db, premisesId, opts) {
 
   /* ----------------------- price below menu -------------------------- */
 
-  const under = db.prepare(
+  const under = await db.prepare(
     `SELECT o.operator_id, u.username, COUNT(*) AS n, COALESCE(SUM(oi.line_total),0) AS value
      FROM order_items oi
      JOIN orders o ON o.id = oi.order_id
@@ -342,7 +342,7 @@ function scan(db, premisesId, opts) {
      WHERE o.premises_id = ? AND o.biz_date BETWEEN ? AND ? AND o.status != 'void'
        AND oi.unit_price > 0 AND oi.unit_price < m.price - 0.005
        AND COALESCE(o.promo_code,'') = '' AND COALESCE(o.discount,0) = 0
-     GROUP BY o.operator_id`
+     GROUP BY o.operator_id, u.username`
   ).all(premisesId, from, today);
 
   for (const u of under) {
@@ -360,7 +360,7 @@ function scan(db, premisesId, opts) {
 
   /* ------------------------ no-sale drawer opens --------------------- */
 
-  const noSale = db.prepare(
+  const noSale = await db.prepare(
     `SELECT user_id, COUNT(*) AS n FROM cash_movements
      WHERE premises_id = ? AND kind = 'no_sale' AND substr(at,1,10) BETWEEN ? AND ?
      GROUP BY user_id`
@@ -368,7 +368,7 @@ function scan(db, premisesId, opts) {
 
   for (const ns of noSale) {
     if (Number(ns.n) < 8) continue;
-    const u = db.prepare('SELECT username FROM users WHERE id = ?').get(ns.user_id);
+    const u = await db.prepare('SELECT username FROM users WHERE id = ?').get(ns.user_id);
     push({
       rule: 'no_sale_drawer',
       score: RULES.no_sale_drawer.weight * Math.min(2, Number(ns.n) / 8),
@@ -431,16 +431,16 @@ function scan(db, premisesId, opts) {
  * Persist findings, skipping anything already recorded (dedupe_key).
  * @returns {Array} the newly inserted rows
  */
-function persist(db, premisesId, events, nowISO) {
+async function persist(db, premisesId, events, nowISO) {
   const ins = db.prepare(
     `INSERT OR IGNORE INTO risk_events
        (at, premises_id, user_id, username, shift_id, rule, severity, score, detail, amount, evidence, dedupe_key, status)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'open')`
   );
   const inserted = [];
-  const tx = db.transaction(() => {
+  const tx = db.transaction(async () => {
     for (const e of events) {
-      const info = ins.run(
+      const info = await ins.run(
         nowISO, premisesId, e.user_id, e.username, e.shift_id, e.rule,
         e.severity, e.score, e.detail, e.amount,
         e.evidence ? JSON.stringify(e.evidence) : null, e.dedupe_key
@@ -448,7 +448,7 @@ function persist(db, premisesId, events, nowISO) {
       if (info.changes) inserted.push({ ...e, id: info.lastInsertRowid });
     }
   });
-  tx();
+  await tx();
   return inserted;
 }
 
