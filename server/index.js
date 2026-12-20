@@ -1227,7 +1227,8 @@ app.get('/invoice/:token', (req, res) => {
   res.send(invoiceView.render(data, {
     format: String(req.query.format || '').toLowerCase(),
     auto: req.query.auto === '1',
-    token: req.params.token
+    token: req.params.token,
+    url: `${req.get('x-forwarded-proto') || req.protocol}://${req.get('x-forwarded-host') || req.get('host')}/invoice/${encodeURIComponent(req.params.token)}`
   }));
 });
 
