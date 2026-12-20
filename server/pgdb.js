@@ -241,10 +241,18 @@ async function runMigrations(pool) {
       await client.query('SELECT pg_advisory_xact_lock(842771230)');
       const already = await client.query('SELECT 1 FROM schema_migrations WHERE filename = $1', [file]);
       if (!already.rowCount) {
-        await client.query(sql);
+        /* Baseline: 0001 is not idempotent. If the schema was already created by
+           hand (e.g. pasted into the Supabase SQL editor), record it as applied. */
+        const baseline = file === '0001_init.sql'
+          && (await client.query("SELECT to_regclass('public.brands') AS t")).rows[0].t;
+        if (baseline) {
+          console.log(`[til] schema already present, baselining ${file}`);
+        } else {
+          await client.query(sql);
+          console.log(`[til] applied migration ${file}`);
+        }
         await client.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [file]);
         ran.push(file);
-        console.log(`[til] applied migration ${file}`);
       }
       await client.query('COMMIT');
     } catch (err) {
