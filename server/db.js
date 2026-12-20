@@ -1,158 +1,23 @@
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
-const Database = require('better-sqlite3');
+/* ==================================================================== */
+/* TIL database bootstrap (Supabase Postgres)                           */
+/*                                                                      */
+/* Connection + async compatibility shim live in server/pgdb.js.        */
+/* SQL schema lives in supabase/migrations/ and is applied idempotently  */
+/* on boot (tracked in schema_migrations).                              */
+/* ==================================================================== */
+
+const { makePool, makeDb, runMigrations } = require('./pgdb');
 const { makeSalt, hashSecret, nowISO } = require('./helpers');
 
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'til.db');
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-
-const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-
-/* ------------------------------------------------------------------ */
-/* Schema versioning — v2 rebuilds the database (no real data exists   */
-/* yet, and v1 shipped demo premises that must not survive).           */
-/* ------------------------------------------------------------------ */
-
 const SCHEMA_VERSION = 6;
-const REBUILD_BELOW = 2; // v1 shipped demo premises that must not survive
-const currentVersion = db.pragma('user_version', { simple: true });
 
-if (currentVersion < REBUILD_BELOW) {
-  db.exec(`
-    DROP TABLE IF EXISTS order_payments;
-    DROP TABLE IF EXISTS order_items;
-    DROP TABLE IF EXISTS orders;
-    DROP TABLE IF EXISTS shifts;
-    DROP TABLE IF EXISTS menu_items;
-    DROP TABLE IF EXISTS sessions;
-    DROP TABLE IF EXISTS audit_log;
-    DROP TABLE IF EXISTS users;
-    DROP TABLE IF EXISTS premises;
-  `);
-  if (currentVersion > 0) {
-    console.log(`[til] rebuilding database (v${currentVersion} -> v${REBUILD_BELOW})`);
-  }
-  db.pragma(`user_version = ${REBUILD_BELOW}`);
-}
-
-db.exec(`
-CREATE TABLE IF NOT EXISTS premises (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  code        TEXT UNIQUE NOT NULL,
-  name        TEXT NOT NULL,
-  brand       TEXT NOT NULL,
-  city        TEXT,
-  address     TEXT,
-  phone       TEXT,
-  active      INTEGER NOT NULL DEFAULT 1,
-  created_at  TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS users (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  username    TEXT UNIQUE NOT NULL,
-  full_name   TEXT NOT NULL,
-  role        TEXT NOT NULL DEFAULT 'operator',   -- admin | manager | operator | kitchen
-  premises_id INTEGER REFERENCES premises(id),    -- NULL only for admin
-  secret_hash TEXT NOT NULL,
-  salt        TEXT NOT NULL,
-  active      INTEGER NOT NULL DEFAULT 1,
-  theme       TEXT NOT NULL DEFAULT 'midnight',
-  created_at  TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS sessions (
-  token      TEXT PRIMARY KEY,
-  user_id    INTEGER NOT NULL REFERENCES users(id),
-  created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS menu_items (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  premises_id INTEGER NOT NULL REFERENCES premises(id),
-  category    TEXT NOT NULL,
-  name        TEXT NOT NULL,
-  price       REAL NOT NULL,
-  active      INTEGER NOT NULL DEFAULT 1,
-  sort        INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS shifts (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  premises_id   INTEGER NOT NULL REFERENCES premises(id),
-  operator_id   INTEGER NOT NULL REFERENCES users(id),
-  opened_at     TEXT NOT NULL,
-  closed_at     TEXT,
-  biz_date      TEXT NOT NULL,
-  opening_float REAL NOT NULL DEFAULT 0,
-  counted_cash  REAL,
-  expected_cash REAL,
-  variance      REAL,
-  status        TEXT NOT NULL DEFAULT 'open',
-  notes         TEXT
-);
-
-CREATE TABLE IF NOT EXISTS orders (
-  id             INTEGER PRIMARY KEY AUTOINCREMENT,
-  ref            TEXT UNIQUE NOT NULL,
-  invoice_token  TEXT UNIQUE NOT NULL,
-  premises_id    INTEGER NOT NULL REFERENCES premises(id),
-  shift_id       INTEGER REFERENCES shifts(id),
-  operator_id    INTEGER NOT NULL REFERENCES users(id),
-  created_at     TEXT NOT NULL,
-  biz_date       TEXT NOT NULL,
-  biz_hour       INTEGER NOT NULL DEFAULT 0,
-  subtotal       REAL NOT NULL,
-  discount       REAL NOT NULL DEFAULT 0,
-  total          REAL NOT NULL,
-  payment_method TEXT NOT NULL,
-  tendered       REAL,
-  change_due     REAL,
-  status         TEXT NOT NULL DEFAULT 'paid',
-  kitchen_status TEXT NOT NULL DEFAULT 'new',   -- new | preparing | ready | served
-  note           TEXT
-);
-
-CREATE TABLE IF NOT EXISTS order_items (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  order_id     INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-  menu_item_id INTEGER,
-  name         TEXT NOT NULL,
-  unit_price   REAL NOT NULL,
-  qty          INTEGER NOT NULL,
-  line_total   REAL NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS audit_log (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  at          TEXT NOT NULL,
-  user_id     INTEGER,
-  username    TEXT,
-  premises_id INTEGER,
-  action      TEXT NOT NULL,
-  detail      TEXT,
-  amount      REAL
-);
-
-CREATE INDEX IF NOT EXISTS idx_orders_bizdate   ON orders(biz_date);
-CREATE INDEX IF NOT EXISTS idx_orders_premises  ON orders(premises_id);
-CREATE INDEX IF NOT EXISTS idx_orders_shift     ON orders(shift_id);
-CREATE INDEX IF NOT EXISTS idx_orders_token     ON orders(invoice_token);
-CREATE INDEX IF NOT EXISTS idx_orders_kitchen   ON orders(kitchen_status);
-CREATE INDEX IF NOT EXISTS idx_items_order      ON order_items(order_id);
-CREATE INDEX IF NOT EXISTS idx_shifts_bizdate   ON shifts(biz_date);
-CREATE INDEX IF NOT EXISTS idx_audit_at         ON audit_log(at);
-CREATE INDEX IF NOT EXISTS idx_users_premises   ON users(premises_id);
-CREATE INDEX IF NOT EXISTS idx_menu_premises    ON menu_items(premises_id);
-`);
+const pool = makePool();
+const db = makeDb(pool);
 
 /* ------------------------------------------------------------------ */
-/* Brand menu templates — applied when a premises is created.          */
+/* Brand menu templates — applied when a brand/premises is created.     */
 /* These are templates, not premises: nothing is seeded automatically. */
 /* ------------------------------------------------------------------ */
 
@@ -218,19 +83,27 @@ const MENU_TEMPLATES = {
 
 const BRANDS = Object.keys(MENU_TEMPLATES);
 
+const DEFAULT_COLORS = {
+  'Chicken Inn': '#e4002b',
+  'Chicken Slice': '#f5a300',
+  'Pizza Inn': '#c8102e',
+  'Creamy Inn': '#2f9bd8',
+  "Baker's Inn": '#8a5a2b'
+};
+
 /* ------------------------------------------------------------------ */
 /* Seed: the one and only administrator. No premises, no demo stores.  */
 /* ------------------------------------------------------------------ */
 
-function seed() {
-  const admins = db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").get().c;
-  if (admins > 0) return;
+async function seed() {
+  const admins = (await db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").get()).c;
+  if (Number(admins) > 0) return;
 
   const username = process.env.ADMIN_USER || 'Ntando';
   const secret = process.env.ADMIN_PASS || 'mods';
   const salt = makeSalt();
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO users (username, full_name, role, premises_id, secret_hash, salt, active, theme, created_at)
      VALUES (?,?,?,?,?,?,1,'midnight',?)`
   ).run(username, 'Ntando', 'admin', null, hashSecret(secret, salt), salt, nowISO());
@@ -238,36 +111,72 @@ function seed() {
   console.log(`[til] created administrator "${username}"`);
 }
 
-seed();
+/* Former schema4 seed: the five original brands become editable rows once,
+   and any legacy premises.brand text gets a matching brand row. */
+async function ensureBrands() {
+  const { BRAND_VERTICAL } = require('./verticals');
+  const count = Number((await db.prepare('SELECT COUNT(*) AS c FROM brands').get()).c);
+  if (count === 0) {
+    for (const [name, rows] of Object.entries(MENU_TEMPLATES)) {
+      const info = await db.prepare(
+        `INSERT INTO brands (name, business_type, color, tagline, created_at)
+         VALUES (?,?,?,?,?)`
+      ).run(name, BRAND_VERTICAL[name] || 'fastfood', DEFAULT_COLORS[name] || '#ff7a18', null, nowISO());
+      const brandId = info.lastInsertRowid;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        await db.prepare(
+          `INSERT INTO brand_items (brand_id, category, name, price, cost, sort)
+           VALUES (?,?,?,?,0,?)`
+        ).run(brandId, r[0], r[1], r[2], i);
+      }
+    }
+  }
 
-/* v2 -> v3 is additive: new columns and new tables, nothing dropped. */
-require('./schema3').migrate(db);
-require('./schema3').ensure(db);
-
-/* v3 -> v4 is additive too: brands, expenses and turnover targets. */
-require('./schema4').migrate(db, {
-  MENU_TEMPLATES,
-  BRAND_VERTICAL: require('./verticals').BRAND_VERTICAL,
-  nowISO
-});
-
-/* v4 -> v5 is additive: procurement, offline sync keys and brand logos. */
-require('./schema5').migrate(db);
-
-/* v5 -> v6 is additive: recipes, counts, price rules, devices, risk,
-   notification outbox, fiscal numbering and the audit hash chain. */
-require('./schema6').migrate(db);
-
-/* Rows written before v6 have no chain hash. Chain them now, in id order,
-   so /api/compliance/audit-verify can vouch for the whole history. */
-try {
-  const chained = require('./chain').backfill(db);
-  if (chained) console.log(`[til] audit chain backfilled for ${chained} existing row(s)`);
-} catch (e) {
-  console.error('[til] audit chain backfill failed:', e.message);
+  const missing = await db.prepare(
+    'SELECT DISTINCT brand, business_type FROM premises WHERE brand_id IS NULL'
+  ).all();
+  for (const p of missing) {
+    if (!p.brand) continue;
+    await db.prepare(
+      `INSERT INTO brands (name, business_type, color, created_at) VALUES (?,?,?,?)
+       ON CONFLICT DO NOTHING`
+    ).run(p.brand, p.business_type || 'fastfood', '#ff7a18', nowISO());
+  }
+  await db.prepare(
+    `UPDATE premises SET brand_id = (SELECT b.id FROM brands b WHERE LOWER(b.name) = LOWER(premises.brand))
+     WHERE brand_id IS NULL`
+  ).run();
 }
 
-/* One demo login (Demo Store / Demo Operator / PIN 1234). DEMO_LOGIN=off disables it. */
-try { require('./demo').ensureDemo(db); } catch (e) { console.error('[til] demo login failed:', e.message); }
+async function seedFxRates() {
+  await db.prepare(
+    "INSERT INTO fx_rates (currency, rate, updated_at, updated_by) VALUES ('ZIG', 30, ?, 'default') ON CONFLICT (currency) DO NOTHING"
+  ).run(nowISO());
+  await db.prepare(
+    "INSERT INTO fx_rates (currency, rate, updated_at, updated_by) VALUES ('ZAR', ?, ?, 'default') ON CONFLICT (currency) DO NOTHING"
+  ).run(100 / 5.8, nowISO());
+}
 
-module.exports = { db, DB_PATH, MENU_TEMPLATES, BRANDS, SCHEMA_VERSION };
+async function initDB() {
+  const ran = await runMigrations(pool);
+  if (ran.length) console.log(`[til] database ready (applied ${ran.length} migration(s))`);
+
+  await seed();
+  await ensureBrands();
+  await seedFxRates();
+
+  /* Rows written before v6 have no chain hash. Chain them now, in id order,
+     so /api/compliance/audit-verify can vouch for the whole history. */
+  try {
+    const chained = await require('./chain').backfill(db);
+    if (chained) console.log(`[til] audit chain backfilled for ${chained} existing row(s)`);
+  } catch (e) {
+    console.error('[til] audit chain backfill failed:', e.message);
+  }
+
+  /* One demo login (Demo Store / Demo Operator / PIN 1234). DEMO_LOGIN=off disables it. */
+  try { await require('./demo').ensureDemo(db); } catch (e) { console.error('[til] demo login failed:', e.message); }
+}
+
+module.exports = { db, pool, initDB, MENU_TEMPLATES, BRANDS, SCHEMA_VERSION };
