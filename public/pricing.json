@@ -1,0 +1,59 @@
+{
+  "_note": "EDIT THIS FILE to change the public /pricing page. Prices below are PLACEHOLDERS - set your real prices before sharing the link.",
+  "currency_symbol": "$",
+  "period": "per till / month",
+  "contact": { "whatsapp": "", "email": "", "phone": "" },
+  "setup_note": "One-time setup and staff training quoted per site. Receipt printer and cash drawer supported - hardware not included.",
+  "plans": [
+    {
+      "name": "Starter",
+      "price": 29,
+      "tagline": "One shop, one till",
+      "highlight": false,
+      "features": [
+        "1 till + kitchen display",
+        "Sales, shifts and cash-up",
+        "Receipts: 80mm, 58mm and A4 invoices with QR code",
+        "Works offline, syncs when back online",
+        "Daily sales reports and CSV export"
+      ]
+    },
+    {
+      "name": "Business",
+      "price": 59,
+      "tagline": "Growing shop or restaurant",
+      "highlight": true,
+      "features": [
+        "Everything in Starter",
+        "Up to 5 tills per premises",
+        "Inventory, recipes and variance reports",
+        "Customers, loyalty points and promotions",
+        "Expenses and profit & loss",
+        "Staff attendance and manager PIN approvals",
+        "VAT / tax invoices"
+      ]
+    },
+    {
+      "name": "Group",
+      "price": null,
+      "price_label": "Custom",
+      "tagline": "Multi-premises chains",
+      "highlight": false,
+      "features": [
+        "Everything in Business",
+        "Unlimited premises and brands",
+        "Group dashboard and live owner view",
+        "Demand forecasting and prep lists",
+        "Fraud and anomaly detection",
+        "Tamper-evident audit trail and fiscal numbering",
+        "Priority support"
+      ]
+    }
+  ],
+  "faq": [
+    ["Do I need internet to take sales?", "No. The till keeps selling offline and syncs automatically once the connection is back."],
+    ["Which devices does it run on?", "Any Windows PC, Android tablet, iPad or phone with a modern browser. It installs like an app."],
+    ["Can I try it first?", "Yes. Open the live demo and sign in with the demo operator account."],
+    ["What about receipt printers?", "USB and serial ESC/POS thermal printers are supported, with paper-out status and cash drawer kick."]
+  ]
+}

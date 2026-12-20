@@ -43,7 +43,7 @@ self.addEventListener('fetch', (e) => {
     if (CACHEABLE_API.some((r) => r.test(url.pathname))) e.respondWith(networkFirst(req, DATA));
     return;
   }
-  if (url.pathname.startsWith('/invoice/') || url.pathname.startsWith('/procurement/')) return;
+  if (url.pathname === '/pricing' || url.pathname === '/pricing.json' || url.pathname.startsWith('/invoice/') || url.pathname.startsWith('/procurement/')) return;
 
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).catch(() => caches.match('/index.html')));
