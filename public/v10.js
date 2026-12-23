@@ -93,24 +93,24 @@
     var clear = $('#clearCart'); if (!clear) return;
     var key = function () { return 'til-v10-parked-' + pid(); };
     var row = clear.parentNode;
-    var park = document.createElement('button'); park.className = 'btn btn-ghost'; park.id = 'v10Park'; park.textContent = 'Park';
-    var rec = document.createElement('button'); rec.className = 'btn btn-ghost'; rec.id = 'v10Recall'; rec.textContent = 'Recall';
+    var park = document.createElement('button'); park.className = 'btn btn-ghost'; park.id = 'v10Park'; park.textContent = 'Hold';
+    var rec = document.createElement('button'); rec.className = 'btn btn-ghost'; rec.id = 'v10Recall'; rec.textContent = 'Held';
     row.insertBefore(rec, clear); row.insertBefore(park, rec);
-    function count() { var n = LS.get(key(), []).length; rec.textContent = n ? 'Recall (' + n + ')' : 'Recall'; rec.disabled = !n; }
+    function count() { var n = LS.get(key(), []).length; rec.textContent = n ? 'Held (' + n + ')' : 'Held'; rec.disabled = !n; }
     park.addEventListener('click', function () {
-      if (!state.cart.size) return toast('Nothing to park', 'warn');
+      if (!state.cart.size) return toast('Nothing to hold', 'warn');
       var list = LS.get(key(), []);
       var lines = Array.from(state.cart.values()).map(function (l) { return { id: l.item.id, qty: l.qty }; });
       var total = cartTotals().total;
       list.push({ at: Date.now(), lines: lines, total: total, discount: state.discount || 0 });
       LS.set(key(), list);
       state.cart.clear(); state.discount = 0; renderMenu(); renderCart(); count();
-      toast('Order parked - ' + money(total), 'ok');
+      toast('Order on hold - ' + money(total), 'ok');
     });
     rec.addEventListener('click', function () {
       var list = LS.get(key(), []); if (!list.length) return;
       var ov = document.createElement('div'); ov.className = 'v10-overlay';
-      ov.innerHTML = '<div class="v10-dialog"><h3>Parked orders</h3>' + list.map(function (p, i) {
+      ov.innerHTML = '<div class="v10-dialog"><h3>Held orders</h3>' + list.map(function (p, i) {
         var names = p.lines.map(function (l) { var m = state.menu.find(function (x) { return x.id === l.id; }); return m ? l.qty + 'x ' + esc(m.name) : ''; }).filter(Boolean).join(', ');
         return '<div class="v10-parked"><div><b>' + money(p.total) + '</b> <span>' + new Date(p.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + '</span><div class="v10-sub">' + names + '</div></div>' +
           '<button class="btn btn-primary btn-sm" data-r="' + i + '">Recall</button><button class="btn btn-ghost btn-sm" data-d="' + i + '">Drop</button></div>';
@@ -144,11 +144,11 @@
     ch.onmessage = function (e) { if (e.data === 'hello') { last = ''; send(); } };
     var items = $('#cartItems'); if (items) new MutationObserver(debounce(function () { send(); }, 40)).observe(items, { childList: true, subtree: true });
     var pay = $('#payBtn'); if (pay) pay.addEventListener('click', function () { if (state.cart.size) send('paying'); });
-    var top = $('#tillThemeSlot');
-    if (top) {
-      var b = document.createElement('button'); b.className = 'btn btn-ghost btn-sm'; b.textContent = 'Customer view'; b.title = 'Open the customer-facing display on a second screen';
+    var head = $('.cart-head');
+    if (head) {
+      var b = document.createElement('button'); b.className = 'v10-mini'; b.textContent = 'Display'; b.title = 'Open the customer-facing display on a second screen';
       b.addEventListener('click', function () { window.open('/customer-display.html', 'til-customer-display', 'width=900,height=640'); });
-      top.parentNode.insertBefore(b, top);
+      head.appendChild(b);
     }
   });
 

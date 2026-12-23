@@ -1,7 +1,8 @@
 /* TIL v10 - Pro layer (loaded last). Uses the active theme's variables, so every theme works. */
 .v10-popular, .v10-suggest { display:flex; gap:8px; align-items:center; overflow-x:auto; scrollbar-width:none; }
 .v10-popular { padding:10px 14px 0; }
-.v10-suggest { padding:8px 14px; border-top:1px solid var(--line-soft); }
+.v10-suggest { padding:8px 14px; border-top:1px solid var(--line-soft); flex-shrink:0; }
+.v10-suggest:empty { display:none; }
 .v10-popular::-webkit-scrollbar, .v10-suggest::-webkit-scrollbar { display:none; }
 .v10-pop-label { font-size:10.5px; font-weight:700; letter-spacing:.09em; text-transform:uppercase; color:var(--text-faint); white-space:nowrap; }
 .v10-chip { display:inline-flex; align-items:center; gap:8px; white-space:nowrap; padding:7px 12px; border-radius:999px; border:1px solid var(--line);
@@ -76,3 +77,8 @@
 .v10-feed li { display:flex; gap:8px; font-size:12.5px; color:var(--text-dim); } .v10-feed li span { color:var(--text); font-weight:600; text-transform:capitalize; } .v10-feed li em { margin-left:auto; font-style:normal; font-family:var(--mono); color:var(--text-faint); }
 @media (max-width:760px) { .v10-hero { flex-direction:column; align-items:flex-start; } .v10-hero-r { text-align:left; } .v10-hero-r .v10-eyebrow { justify-content:flex-start; } }
 @media (prefers-reduced-motion:reduce) { .v10-late, .v10-eyebrow::before { animation:none !important; } }
+
+.cart-head { gap:8px; }
+.v10-mini { margin-left:auto; padding:5px 10px; border-radius:999px; border:1px solid var(--line); background:var(--bg-2); color:var(--text-dim); font:600 11px inherit; font-family:inherit; cursor:pointer; white-space:nowrap; }
+.v10-mini:hover { color:var(--brand); border-color:var(--brand); }
+.cart-head h3 { white-space:nowrap; }

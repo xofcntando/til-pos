@@ -75,7 +75,7 @@
 
     openModal({
       title: 'Close shift',
-      subtitle: 'Opened ' + new Date(s.opened_at).toLocaleString('en-GB') + ' &middot; ' + E(state.user && state.user.name || ''),
+      subtitle: 'Opened ' + new Date(s.opened_at).toLocaleString('en-GB') + ' &middot; ' + E(state.user && (state.user.full_name || state.user.name || state.user.username) || ''),
       body: body,
       footer: '<button class="btn btn-ghost" data-close>Keep selling</button><button class="btn btn-danger" id="scGo" disabled>Review &amp; close</button>'
     });
@@ -153,7 +153,7 @@
       '<table class="sc-rt"><thead><tr><th>Tender</th><th>Expected</th><th>Counted</th><th>Variance</th></tr></thead><tbody>' + table + '</tbody></table>' +
       (d.notes ? '<div class="sc-note"><small>Note</small>' + E(d.notes) + '</div>' : '');
     openModal({
-      title: 'End-of-shift report', subtitle: E(state.user && state.user.name || '') + ' &middot; opened ' + new Date(d.s.opened_at).toLocaleString('en-GB'),
+      title: 'End-of-shift report', subtitle: E(state.user && (state.user.full_name || state.user.name || state.user.username) || '') + ' &middot; opened ' + new Date(d.s.opened_at).toLocaleString('en-GB'),
       body: html, footer: '<button class="btn btn-ghost" id="scPrint">Print</button><button class="btn btn-ghost" id="scOut">Sign out</button><button class="btn btn-primary" id="scNew">Start new shift</button>'
     });
     var m = $('#modalRoot .modal'); if (m) m.classList.add('sc-modal');
@@ -169,15 +169,16 @@
 
   /* live "on shift since" chip beside the Shift button */
   function chipInit() {
-    var b = document.getElementById('shiftBtn'); if (!b) return;
-    var c = document.createElement('span'); c.className = 'sc-live hidden'; c.id = 'scLive'; b.parentNode.insertBefore(c, b);
+    var h = document.querySelector('.cart-head'); if (!h) return;
+    var c = document.createElement('span'); c.className = 'sc-live hidden'; c.id = 'scLive'; h.insertBefore(c, h.children[1] || null);
     function tick() {
       var sh = typeof state !== 'undefined' && state.shift;
       if (!sh || !sh.opened_at) { c.classList.add('hidden'); return; }
       c.classList.remove('hidden');
-      c.innerHTML = '<i></i>On shift since <b>' + new Date(sh.opened_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + '</b> &middot; ' + dur(sh.opened_at);
+      c.title = 'On shift since ' + new Date(sh.opened_at).toLocaleString('en-GB');
+      c.innerHTML = '<i></i><b>' + dur(sh.opened_at) + '</b>';
     }
-    tick(); setInterval(tick, 30000);
+    tick(); setInterval(tick, 5000);
   }
   function bind() {
     chipInit();
