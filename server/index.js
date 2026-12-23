@@ -1415,6 +1415,8 @@ require('./api3')(app, {
   nowISO
 });
 
+require('./api9')(app, { db, requireBackOffice, scopeOf, fail, bizDate, nowISO });
+
 require('./api4')(app, {
   db, requireAuth, requireBackOffice, requireAdmin, scopeOf, audit, fail, money, bizDate, nowISO
 });
