@@ -22,10 +22,12 @@
   ambBtn.type = 'button'; ambBtn.className = 'hear-chip amb-chip hidden'; ambBtn.title = 'Background music';
   document.body.appendChild(ambBtn);
   function ambPaint() { ambBtn.innerHTML = ambOn ? '&#127925; Music on' : '&#127925; Music off'; ambBtn.classList.toggle('muted', !ambOn); }
+  var ambT = null;
   function ambFade(to, ms) {
     if (!amb) return;
+    clearInterval(ambT);
     var a = amb, step = (to - a.volume) / (ms / 60 || 1);
-    var t = setInterval(function () {
+    var t = ambT = setInterval(function () {
       var v = a.volume + step;
       if ((step > 0 && v >= to) || (step <= 0 && v <= to)) { a.volume = Math.max(0, Math.min(1, to)); clearInterval(t); if (to === 0) a.pause(); return; }
       a.volume = Math.max(0, Math.min(1, v));
