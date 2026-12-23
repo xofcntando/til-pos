@@ -1504,7 +1504,7 @@ async function viewShifts(content) {
       </div>
       <div class="panel-body tight">
         ${rows.length ? `<div class="table-wrap"><table class="data">
-          <thead><tr><th>Premises</th><th>Operator</th><th>Opened</th><th>Closed</th>
+          <thead><tr><th>Premises</th><th>Operator</th><th>Started</th><th>Ended</th><th class="num">Duration</th>
             <th class="num">Float</th><th class="num">Expected</th><th class="num">Counted</th>
             <th class="num">Variance</th><th>Other counts</th><th>Status</th></tr></thead>
           <tbody>${rows.map((s) => {
@@ -1513,8 +1513,9 @@ async function viewShifts(content) {
             return `<tr>
               <td>${esc(s.premises)}</td>
               <td style="color:var(--text-dim)">${esc(s.operator)}</td>
-              <td style="color:var(--text-dim)">${new Date(s.opened_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</td>
-              <td style="color:var(--text-dim)">${s.closed_at ? new Date(s.closed_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '—'}</td>
+              <td style="color:var(--text-dim);white-space:nowrap">${new Date(s.opened_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+              <td style="color:var(--text-dim);white-space:nowrap">${s.closed_at ? new Date(s.closed_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '<span class="pill info">in progress</span>'}</td>
+              <td class="num">${(() => { const m = Math.max(0, Math.round(((s.closed_at ? new Date(s.closed_at) : new Date()) - new Date(s.opened_at)) / 60000)); return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm'; })()}</td>
               <td class="num">${money(s.opening_float)}</td>
               <td class="num">${s.expected_cash == null ? '—' : money(s.expected_cash)}</td>
               <td class="num">${s.counted_cash == null ? '—' : money(s.counted_cash)}</td>

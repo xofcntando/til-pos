@@ -16,6 +16,8 @@
     var m = Math.max(0, Math.round((Date.now() - new Date(from).getTime()) / 60000));
     return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
   }
+  function fdt(x) { return new Date(x).toLocaleString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }); }
+  function durBetween(a, b) { var m = Math.max(0, Math.round((new Date(b) - new Date(a)) / 60000)); return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm'; }
   function tone(v) { return Math.abs(v) < 0.005 ? 'ok' : (Math.abs(v) <= NOTE_LIMIT ? 'warn' : 'bad'); }
   function chip(v, has) {
     if (!has) return '<span class="sc-chip idle">not counted</span>';
@@ -130,7 +132,7 @@
       try {
         var res = await api('/api/shift/close', { method: 'POST', body: { counted_cash: val('USD_CASH') || 0, notes: notes, counts: counts } });
         state.shift = null; closeModal(); renderCart();
-        report({ s: s, t: t, avg: avg, rows: rows, val: snap, res: res, notes: notes, closedAt: new Date() });
+        report({ s: (res.shift && res.shift.opened_at) ? res.shift : s, t: t, avg: avg, rows: rows, val: snap, res: res, notes: notes, closedAt: new Date((res.shift && res.shift.closed_at) || Date.now()) });
       } catch (err) { toast(err.message, 'bad'); go.disabled = false; armed = false; update(); }
     });
     update();
@@ -146,7 +148,8 @@
     }).join('');
     var html = '<div class="sc-done ' + t + '"><div class="sc-check">' + (t === 'ok' ? '&#10003;' : '!') + '</div><div><b>' + (t === 'ok' ? 'Shift closed - balanced' : 'Shift closed - variance recorded') + '</b>' +
       '<small>Cash variance ' + sg(v) + ' &middot; ' + d.closedAt.toLocaleTimeString('en-GB') + '</small></div></div>' +
-      '<div class="sc-stats sc-stats-r"><div><small>Net sales</small><b>' + money(d.t.sales) + '</b></div><div><small>Orders</small><b>' + d.t.orders + '</b></div><div><small>Avg ticket</small><b>' + money(d.avg) + '</b></div><div><small>Duration</small><b>' + dur(d.s.opened_at) + '</b></div></div>' +
+      '<div class="sc-times"><div><small>Started</small><b>' + fdt(d.s.opened_at) + '</b></div><div class="sc-arrow">&rarr;</div><div><small>Ended</small><b>' + fdt(d.closedAt) + '</b></div><div class="sc-dur"><small>Duration</small><b>' + durBetween(d.s.opened_at, d.closedAt) + '</b></div></div>' +
+      '<div class="sc-stats sc-stats-r"><div><small>Net sales</small><b>' + money(d.t.sales) + '</b></div><div><small>Orders</small><b>' + d.t.orders + '</b></div><div><small>Avg ticket</small><b>' + money(d.avg) + '</b></div></div>' +
       '<table class="sc-rt"><thead><tr><th>Tender</th><th>Expected</th><th>Counted</th><th>Variance</th></tr></thead><tbody>' + table + '</tbody></table>' +
       (d.notes ? '<div class="sc-note"><small>Note</small>' + E(d.notes) + '</div>' : '');
     openModal({
@@ -164,7 +167,20 @@
     });
   }
 
+  /* live "on shift since" chip beside the Shift button */
+  function chipInit() {
+    var b = document.getElementById('shiftBtn'); if (!b) return;
+    var c = document.createElement('span'); c.className = 'sc-live hidden'; c.id = 'scLive'; b.parentNode.insertBefore(c, b);
+    function tick() {
+      var sh = typeof state !== 'undefined' && state.shift;
+      if (!sh || !sh.opened_at) { c.classList.add('hidden'); return; }
+      c.classList.remove('hidden');
+      c.innerHTML = '<i></i>On shift since <b>' + new Date(sh.opened_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + '</b> &middot; ' + dur(sh.opened_at);
+    }
+    tick(); setInterval(tick, 30000);
+  }
   function bind() {
+    chipInit();
     var b = document.getElementById('shiftBtn'); if (!b) return;
     b.addEventListener('click', function (e) { e.stopImmediatePropagation(); panel(); }, true);
   }

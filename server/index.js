@@ -434,7 +434,7 @@ app.post('/api/shift/open', requireRole('operator'), async (req, res) => {
      VALUES (?,?,?,?,?,'open',?)`
   ).run(req.user.premises_id, req.user.id, nowISO(), bizDate(), float, clientUuid);
 
-  await audit(req.user, 'SHIFT_OPEN', `float ${float.toFixed(2)}`, float);
+  await audit(req.user, 'SHIFT_OPEN', `float ${float.toFixed(2)} | started ${new Date().toISOString()}`, float);
   res.json({ shift: await db.prepare('SELECT * FROM shifts WHERE id = ?').get(info.lastInsertRowid) });
 });
 
@@ -513,16 +513,17 @@ app.post('/api/shift/close', requireRole('operator'), async (req, res) => {
   await db.prepare('UPDATE shifts SET counts_json = ? WHERE id = ?').run(JSON.stringify(counts), shift.id);
   await audit(req.user, 'SHIFT_COUNTS', Object.entries(counts).filter(([k, v]) => k[0] !== '_' && v !== null).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', '), 0);
 
+  const closedAt = nowISO();
   await db.prepare(
     `UPDATE shifts SET closed_at = ?, counted_cash = ?, expected_cash = ?,
        variance = ?, status = 'closed', notes = ?, mobile_expected = ?, mobile_counted = ?, mobile_variance = ? WHERE id = ?`
-  ).run(nowISO(), counted, expected, variance, notes || null, mobileExpected, mobileCounted, mobileVar, shift.id);
+  ).run(closedAt, counted, expected, variance, notes || null, mobileExpected, mobileCounted, mobileVar, shift.id);
 
   if (mobileVar !== null && Math.abs(mobileVar) > 0.009) {
     await audit(req.user, 'MOBILE_VARIANCE', `mobile expected ${mobileExpected.toFixed(2)} counted ${mobileCounted.toFixed(2)}`, mobileVar);
   }
   await audit(req.user, 'SHIFT_CLOSE',
-    `counted ${counted.toFixed(2)} expected ${expected.toFixed(2)} variance ${variance.toFixed(2)}`,
+    `counted ${counted.toFixed(2)} expected ${expected.toFixed(2)} variance ${variance.toFixed(2)} | started ${shift.opened_at} ended ${closedAt} (${Math.max(0, Math.round((new Date(closedAt) - new Date(shift.opened_at)) / 60000))} min)`,
     variance);
 
   res.json({
