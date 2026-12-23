@@ -1,0 +1,7 @@
+.hear-chip{position:fixed;left:16px;bottom:16px;z-index:60;display:flex;align-items:center;gap:8px;padding:10px 16px;border:1px solid rgba(255,255,255,.25);border-radius:999px;background:linear-gradient(135deg,#be185d,#f43f5e);color:#fff;font:600 13px system-ui,sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(190,24,93,.35)}
+.hear-chip.hidden{display:none}
+.hear-chip .hc-bars{display:none;gap:2px;align-items:flex-end;height:14px}
+.hear-chip.on .hc-bars{display:flex}
+.hear-chip .hc-bars i{width:3px;background:#fff;border-radius:2px;animation:hcb 1s ease-in-out infinite}
+.hear-chip .hc-bars i:nth-child(2){animation-delay:.2s}.hear-chip .hc-bars i:nth-child(3){animation-delay:.4s}
+@keyframes hcb{0%,100%{height:4px}50%{height:14px}}
