@@ -1433,7 +1433,7 @@ async function viewDashboard(content) {
               <td><span class="pill ${o.status === 'void' ? 'bad' : 'info'}">${esc(o.status === 'void' ? 'void' : o.payment_method)}</span></td>
               <td><span class="pill ${o.kitchen_status === 'served' ? 'ok' : o.kitchen_status === 'ready' ? 'warn' : ''}">${esc(o.kitchen_status || 'new')}</span></td>
               <td class="num" style="font-weight:700">${money(o.total)}</td>
-              <td><a class="link-btn" href="/invoice/${esc(o.invoice_token)}" target="_blank" rel="noopener">Receipt</a></td>
+              <td><a class="link-btn" href="/invoice/${esc(o.invoice_token)}?format=a4" target="_blank" rel="noopener">Receipt</a></td>
             </tr>`).join('')}</tbody>
         </table></div>` : '<div class="empty-state">No transactions on this date.</div>'}
       </div>
@@ -1469,7 +1469,7 @@ async function viewOrders(content) {
               <td class="num" style="font-weight:700;color:var(--accent-soft)">${money(o.total)}</td>
               <td><span class="pill ${o.status === 'void' ? 'bad' : 'ok'}">${esc(o.status)}</span></td>
               <td style="white-space:nowrap">
-                <a class="link-btn" href="/invoice/${esc(o.invoice_token)}" target="_blank" rel="noopener">Receipt</a>
+                <a class="link-btn" href="/invoice/${esc(o.invoice_token)}?format=a4" target="_blank" rel="noopener">Receipt</a>
                 ${canVoid && o.status !== 'void'
                   ? `<button class="btn btn-danger btn-sm" data-void="${o.id}" style="margin-left:8px">Void</button>` : ''}
               </td>

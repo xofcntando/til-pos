@@ -3,7 +3,7 @@
    never cached; they are queued in IndexedDB by offline.js and replayed. */
 'use strict';
 
-const VERSION = 'ntando-v10-pro-2';
+const VERSION = 'ntando-v10-pro-3';
 const SHELL = `${VERSION}-shell`;
 const DATA = `${VERSION}-data`;
 

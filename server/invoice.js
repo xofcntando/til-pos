@@ -244,7 +244,8 @@ function render(data, opts) {
   .foot { text-align:left; font-size:12px; color:#555; border-top:1px solid #e6e9ee; padding-top:14px; margin-top:22px; }
   .stamp { top:42%; font-size:48px; }
   @page { size:A4; margin:0; }
-  @media print { body{background:#fff;padding:0} .toolbar{display:none} .receipt{box-shadow:none;border-radius:0} }`;
+  @media (max-width:820px) { .receipt{width:100%;min-height:0;padding:0 5vw 6vw} .receipt::before,.brandhead{margin-left:-5vw;margin-right:-5vw} .brandhead{padding-left:5vw;padding-right:5vw} .a4meta{grid-template-columns:1fr} .totals{width:100%} .a4codes{flex-direction:column;align-items:flex-start} .bc{width:100%} .toolbar{max-width:100%} }
+  @media print { body{background:#fff;padding:0} .toolbar{display:none} .receipt{box-shadow:none;border-radius:0;width:210mm} }`;
 
   const head = `
   <div class="brandhead">

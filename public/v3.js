@@ -1941,6 +1941,7 @@
       footer: absolute
         ? `<button class="btn btn-ghost" id="copyInv">Copy link</button>
            <button class="btn btn-ghost" id="printInv">Print</button>
+          <button class="btn btn-ghost" id="a4Inv">A4 invoice</button>
            <button class="btn btn-primary" data-close>New sale</button>`
         : `<button class="btn btn-primary" data-close>New sale</button>`
     });
@@ -2006,6 +2007,7 @@
         } catch (e) { toast('Copy failed \u2014 select the field', 'warn'); }
       });
       $('#printInv').addEventListener('click', () => window.TILPrint.print(invoiceUrl));
+      const a4b = $('#a4Inv'); if (a4b) a4b.addEventListener('click', () => window.open(invoiceUrl + '?format=a4', '_blank', 'noopener'));
       $('#autoPrintChk').addEventListener('change', (e) => { window.TILPrint.setAuto(e.target.checked); if (e.target.checked) window.TILPrint.print(invoiceUrl); });
       if (window.TILPrint.isAuto()) window.TILPrint.print(invoiceUrl);
     }
