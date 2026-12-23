@@ -18,7 +18,13 @@
     { label: 'Why: every premises', src: '/audio/w3.mp3' },
     { label: 'Why: kitchen', src: '/audio/w4.mp3' },
     { label: 'Why: numbers', src: '/audio/w5.mp3' },
-    { label: 'Why: trusted', src: '/audio/w6.mp3' }
+    { label: 'Why: trusted', src: '/audio/w6.mp3' },
+    { label: 'More 1', src: '/audio/x1.mp3' },
+    { label: 'More 2', src: '/audio/x2.mp3' },
+    { label: 'More 3', src: '/audio/x3.mp3' },
+    { label: 'More 4', src: '/audio/x4.mp3' },
+    { label: 'More 5', src: '/audio/x5.mp3' },
+    { label: 'More 6', src: '/audio/x6.mp3' }
   ];
   var i = 0, voice = null, bed = null, playing = false;
   var btn = document.createElement('button');
