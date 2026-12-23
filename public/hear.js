@@ -36,9 +36,9 @@
   function ambStart() {
     if (!ambOn || playing) return;
     var l = document.getElementById('login'); if (!l || l.classList.contains('hidden')) return;
-    if (!amb) { amb = new Audio('/audio/bed.mp3'); amb.loop = true; amb.volume = 0; }
+    if (!amb) { amb = new Audio('/audio/ambient.mp3'); amb.loop = true; amb.volume = 0; }
     if (amb.paused) { var pr = amb.play(); if (pr && pr.catch) pr.catch(function () {}); }
-    ambFade(0.16, 2500);
+    ambFade(0.6, 2500);
   }
   function ambStop() { ambFade(0, 800); }
   ambBtn.addEventListener('click', function () {
