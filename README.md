@@ -19,6 +19,8 @@ registry, time-of-day price rules and a transactional notification outbox. See Â
 - **Till**: Popular strip (learns each store's top sellers), "Goes well with" add-on suggestions (learned from charged baskets), Park / Recall orders, category colour accents, and a **Customer view** button that opens `/customer-display.html` on a second screen (live basket and total via BroadcastChannel).
 - **Kitchen display**: tickets turn amber at 8 min and pulse red at 15 min, average-wait and overdue counters, and a chime on every new ticket (toggle in the top bar).
 
+Shift close is redesigned in `public/shift-close.*`: per-tender reconciliation with live variance chips, note counter, forced note on variance, two-step confirm and a printable end-of-shift report.
+
 All v10 code lives in `public/v10.js`, `public/v10.css`, `public/customer-display.*` and is purely additive (fail-safe wrappers).
 
 ## Demo videos
