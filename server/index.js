@@ -307,7 +307,7 @@ app.post('/api/logout', async (req, res) => {
 async function brandTheme(premisesId) {
   const r = await db.prepare(
     `SELECT p.brand AS premises_brand, b.id, b.name, b.color, b.tagline, b.receipt_style,
-            b.receipt_footer, b.logo
+            b.receipt_footer, b.logo, b.invoice_style
      FROM premises p LEFT JOIN brands b ON b.id = p.brand_id WHERE p.id = ?`
   ).get(premisesId);
   if (!r) return null;
@@ -319,6 +319,7 @@ async function brandTheme(premisesId) {
     text_color: contrastText(color),
     tagline: r.tagline || null,
     receipt_style: r.receipt_style || 'bold',
+    invoice_style: r.invoice_style || 'modern',
     receipt_footer: r.receipt_footer || null,
     logo: r.logo || null
   };
@@ -724,6 +725,45 @@ function premisesFilter(user, params) {
   params.push(scope);
   return ' AND o.premises_id = ?';
 }
+
+// Staff performance board: sales, average ticket, voids, refunds and discounts per cashier.
+app.get('/api/backoffice/staff-board', requireBackOffice, async (req, res) => {
+  const days = Math.min(90, Math.max(1, Number(req.query.days) || 7));
+  const to = String(req.query.to || bizDate());
+  const d = new Date(to + 'T12:00:00'); d.setDate(d.getDate() - (days - 1));
+  const from = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const p = [from, to];
+  const f = premisesFilter(req.user, p);
+  const rows = await db.prepare(
+    `SELECT u.id, u.full_name, u.role, pr.name AS premises,
+            COALESCE(SUM(CASE WHEN o.status = 'paid' THEN 1 ELSE 0 END),0) AS orders,
+            COALESCE(SUM(CASE WHEN o.status = 'paid' THEN o.total ELSE 0 END),0) AS sales,
+            COALESCE(SUM(CASE WHEN o.status = 'void' THEN 1 ELSE 0 END),0) AS voids,
+            COALESCE(SUM(CASE WHEN o.status = 'void' THEN o.total ELSE 0 END),0) AS void_value,
+            COALESCE(SUM(CASE WHEN o.status = 'paid' THEN o.refunded ELSE 0 END),0) AS refunds,
+            COALESCE(SUM(CASE WHEN o.status = 'paid' THEN o.discount ELSE 0 END),0) AS discounts,
+            COUNT(DISTINCT o.biz_date) AS days_worked
+     FROM orders o JOIN users u ON u.id = o.operator_id LEFT JOIN premises pr ON pr.id = o.premises_id
+     WHERE o.biz_date BETWEEN ? AND ?${f}
+     GROUP BY u.id, u.full_name, u.role, pr.name ORDER BY sales DESC`
+  ).all(...p);
+  const staff = rows.map((r) => {
+    const orders = Number(r.orders), sales = Number(r.sales), voids = Number(r.voids);
+    const voidRate = orders + voids ? voids / (orders + voids) * 100 : 0;
+    const discRate = sales + Number(r.discounts) ? Number(r.discounts) / (sales + Number(r.discounts)) * 100 : 0;
+    const flags = [];
+    if (voids >= 3 && voidRate > 5) flags.push('High void rate');
+    if (discRate > 10) flags.push('Heavy discounting');
+    if (sales > 0 && Number(r.refunds) / sales > 0.05) flags.push('High refunds');
+    return {
+      id: r.id, name: r.full_name, role: r.role, premises: r.premises, orders, sales,
+      avg_ticket: orders ? sales / orders : 0, voids, void_value: Number(r.void_value), void_rate: voidRate,
+      refunds: Number(r.refunds), discounts: Number(r.discounts), discount_rate: discRate,
+      days_worked: Number(r.days_worked), sales_per_day: Number(r.days_worked) ? sales / Number(r.days_worked) : 0, flags
+    };
+  });
+  res.json({ from, to, days, staff });
+});
 
 app.get('/api/backoffice/overview', requireBackOffice, async (req, res) => {
   const date = String(req.query.date || bizDate());

@@ -374,7 +374,7 @@
 
   async function openBrandForm(b, done) {
     const verticals = await api('/api/verticals');
-    const cur = b || { name: '', business_type: 'fastfood', color: '#ff7a18', tagline: '', receipt_style: 'bold', receipt_footer: '', active: 1 };
+    const cur = b || { name: '', business_type: 'fastfood', color: '#ff7a18', tagline: '', receipt_style: 'bold', invoice_style: 'modern', receipt_footer: '', active: 1 };
     openModal({
       title: b ? 'Edit brand' : 'New brand',
       subtitle: 'The colour and name appear on every receipt and invoice for this brand.',
@@ -388,6 +388,8 @@
           <input class="input mono" id="bHex" maxlength="7" value="${esc(cur.color)}" /></div></div>
         <div class="field"><label>Receipt style</label><select class="input" id="bStyle">
           ${['bold', 'classic', 'minimal'].map((s) => `<option value="${s}" ${s === cur.receipt_style ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select></div>
+        <div class="field"><label>A4 invoice style</label><select class="input" id="bInvStyle">
+          ${['modern', 'classic', 'minimal', 'bold', 'elegant'].map((s) => `<option value="${s}" ${s === (cur.invoice_style || 'modern') ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select></div>
         <div class="field span2"><label>Brand logo (shown on receipts and as the till background)</label>
           <div class="logo-pick"><div class="logo-prev" id="bLogoPrev"></div>
             <input type="file" id="bLogoFile" accept="image/png,image/jpeg,image/webp,image/svg+xml" />
@@ -433,7 +435,7 @@
     $('#bSave').addEventListener('click', async () => {
       const body = {
         name: $('#bName').value, business_type: $('#bType').value, color: $('#bHex').value,
-        tagline: $('#bTag').value, receipt_style: $('#bStyle').value, receipt_footer: $('#bFoot').value
+        tagline: $('#bTag').value, receipt_style: $('#bStyle').value, invoice_style: $('#bInvStyle').value, receipt_footer: $('#bFoot').value
       };
       if (b) body.active = $('#bActive').value === '1';
       if (logoTouched) body.logo = logo || '';

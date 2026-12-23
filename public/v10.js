@@ -284,4 +284,50 @@
     };
     $$('.bo-nav-item', nav).forEach(function (b) { if (b !== item) b.addEventListener('click', function () { clearInterval(timer); }); });
   });
+  /* ======================================================= STAFF BOARD */
+  safe('staff-board', function () {
+    var nav = $('.bo-sidebar'); if (!nav) return;
+    var first = $$('.bo-nav-item', nav)[1] || $('.bo-nav-item', nav); if (!first) return;
+    var item = document.createElement('button');
+    item.className = 'bo-nav-item'; item.dataset.view = 'staffboard'; item.innerHTML = '<span class="ni">&#9733;</span> Staff Board';
+    first.parentNode.insertBefore(item, first);
+    item.addEventListener('click', function (e) {
+      e.stopImmediatePropagation();
+      $$('.bo-nav-item').forEach(function (x) { x.classList.toggle('active', x === item); });
+      state.view = 'staffboard'; renderBackoffice();
+    });
+    var days = 7;
+    async function view(content) {
+      var r = await api('/api/backoffice/staff-board?days=' + days), st = r.staff;
+      var maxS = Math.max.apply(null, st.map(function (x) { return x.sales; }).concat([1]));
+      var tot = st.reduce(function (a, x) { a.s += x.sales; a.o += x.orders; a.v += x.voids; return a; }, { s: 0, o: 0, v: 0 });
+      var medal = ['&#129351;', '&#129352;', '&#129353;'];
+      content.innerHTML =
+        '<div class="v4-bar"><span class="tile-hint">' + esc(r.from) + ' to ' + esc(r.to) + '. Flags appear for void rate over 5%, discounts over 10% of sales, or refunds over 5%.</span><span class="tb-spacer"></span>' +
+        '<select class="input" id="sbDays" style="width:auto">' + [1, 7, 14, 30, 90].map(function (n) { return '<option value="' + n + '"' + (n === days ? ' selected' : '') + '>' + (n === 1 ? 'Today' : 'Last ' + n + ' days') + '</option>'; }).join('') + '</select></div>' +
+        '<div class="kpi-grid">' +
+        '<div class="kpi"><div class="k-label">Staff active</div><div class="k-value">' + st.length + '</div></div>' +
+        '<div class="kpi"><div class="k-label">Sales</div><div class="k-value">' + money(tot.s) + '</div></div>' +
+        '<div class="kpi"><div class="k-label">Avg ticket</div><div class="k-value">' + money(tot.o ? tot.s / tot.o : 0) + '</div></div>' +
+        '<div class="kpi"><div class="k-label">Voids</div><div class="k-value">' + tot.v + '</div></div></div>' +
+        '<div class="panel"><div class="panel-head"><h2>Leaderboard</h2></div><div class="panel-body v10-board">' +
+        (st.map(function (x, i) {
+          return '<div class="v10-lrow"><span class="v10-rank">' + (medal[i] || (i + 1)) + '</span><div class="v10-lmain">' +
+            '<div><b>' + esc(x.name) + '</b> <small>' + esc(x.role) + (x.premises ? ' &middot; ' + esc(x.premises) : '') + '</small>' +
+            x.flags.map(function (f) { return ' <span class="pill" style="background:#fee2e2;color:#b91c1c">' + esc(f) + '</span>'; }).join('') + '</div>' +
+            '<div class="v10-track"><i style="width:' + (x.sales / maxS * 100) + '%"></i></div>' +
+            '<small>' + x.orders + ' orders &middot; avg ' + money(x.avg_ticket) + ' &middot; ' + money(x.sales_per_day) + '/day over ' + x.days_worked + ' day' + (x.days_worked === 1 ? '' : 's') +
+            ' &middot; voids ' + x.voids + ' (' + x.void_rate.toFixed(1) + '%) &middot; refunds ' + money(x.refunds) + ' &middot; discounts ' + money(x.discounts) + '</small></div>' +
+            '<b>' + money(x.sales) + '</b></div>';
+        }).join('') || '<div class="v6-empty">No sales in this period.</div>') + '</div></div>';
+      var sel = $('#sbDays'); if (sel) sel.addEventListener('change', function () { days = Number(sel.value); renderBackoffice(); });
+    }
+    var prev = renderBackoffice;
+    renderBackoffice = async function () {
+      if (state.view !== 'staffboard') return prev.apply(this, arguments);
+      var content = $('#boContent'); $('#boTitle').textContent = 'Staff Board'; $('#boSubtitle').textContent = 'Sales, ticket size, voids and refunds per cashier';
+      content.innerHTML = '<div class="v6-empty">Loading...</div>';
+      try { await view(content); } catch (e) { content.innerHTML = '<div class="v6-empty">' + esc(e.message) + '</div>'; }
+    };
+  });
 })();

@@ -20,6 +20,7 @@ const { VERTICAL_KEYS } = require('./verticals');
 const { cleanColor, contrastText } = require('./helpers');
 
 const RECEIPT_STYLES = ['bold', 'classic', 'minimal'];
+const INVOICE_STYLES = ['modern', 'classic', 'minimal', 'bold', 'elegant'];
 const EXPENSE_CATEGORIES = [
   'Stock purchases', 'Wages & salaries', 'Rent', 'Utilities', 'Fuel & transport',
   'Maintenance', 'Marketing', 'Packaging', 'Licences & fees', 'Bank charges', 'Other'
@@ -148,6 +149,8 @@ module.exports = function register(app, ctx) {
     if (!VERTICAL_KEYS.includes(vt)) return { error: 'Choose a valid business type' };
     const style = b.receipt_style !== undefined ? String(b.receipt_style) : existing.receipt_style;
     if (!RECEIPT_STYLES.includes(style)) return { error: 'Receipt style must be bold, classic or minimal' };
+    const istyle = b.invoice_style !== undefined ? String(b.invoice_style) : (existing.invoice_style || 'modern');
+    if (!INVOICE_STYLES.includes(istyle)) return { error: 'Invoice style must be modern, classic, minimal, bold or elegant' };
     const text = (v, cur, max) => (v === undefined ? cur : (String(v).trim().slice(0, max) || null));
     // Logo: a small image sent as a data URI (png / jpeg / webp / svg). '' clears it.
     let logo = existing.logo || null;
@@ -164,6 +167,7 @@ module.exports = function register(app, ctx) {
       color: b.color !== undefined ? cleanColor(b.color, existing.color) : existing.color,
       tagline: text(b.tagline, existing.tagline, 80),
       receipt_style: style,
+      invoice_style: istyle,
       receipt_footer: text(b.receipt_footer, existing.receipt_footer, 300),
       active: b.active !== undefined ? (b.active ? 1 : 0) : existing.active
     };
@@ -171,7 +175,7 @@ module.exports = function register(app, ctx) {
 
   const BLANK_BRAND = {
     name: '', business_type: 'fastfood', color: '#ff7a18', tagline: null,
-    receipt_style: 'bold', receipt_footer: null, active: 1
+    receipt_style: 'bold', invoice_style: 'modern', receipt_footer: null, active: 1
   };
 
   app.post('/api/manage/brands', requireAdmin, async (req, res) => {
@@ -182,9 +186,9 @@ module.exports = function register(app, ctx) {
     }
     const id = (await db.prepare(
       `INSERT INTO brands (name, business_type, color, tagline, receipt_style, receipt_footer,
-        active, created_by, created_at, logo) VALUES (?,?,?,?,?,?,?,?,?,?)`
+        active, created_by, created_at, logo, invoice_style) VALUES (?,?,?,?,?,?,?,?,?,?,?)`
     ).run(v.name, v.business_type, v.color, v.tagline, v.receipt_style, v.receipt_footer,
-      v.active, req.user.id, nowISO(), v.logo)).lastInsertRowid;
+      v.active, req.user.id, nowISO(), v.logo, v.invoice_style)).lastInsertRowid;
 
     // Optional starter menu written together with the brand.
     if (Array.isArray(req.body.items) && req.body.items.length) {
@@ -206,9 +210,9 @@ module.exports = function register(app, ctx) {
     await db.transaction(async () => {
       await db.prepare(
         `UPDATE brands SET name=?, business_type=?, color=?, tagline=?, receipt_style=?,
-          receipt_footer=?, active=?, updated_at=?, logo=? WHERE id=?`
+          receipt_footer=?, active=?, updated_at=?, logo=?, invoice_style=? WHERE id=?`
       ).run(v.name, v.business_type, v.color, v.tagline, v.receipt_style, v.receipt_footer,
-        v.active, nowISO(), v.logo, id);
+        v.active, nowISO(), v.logo, v.invoice_style, id);
       // premises.brand is a denormalised label kept in step with the brand row.
       await db.prepare('UPDATE premises SET brand = ? WHERE brand_id = ?').run(v.name, id);
     })();

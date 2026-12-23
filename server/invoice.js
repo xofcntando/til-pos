@@ -116,7 +116,7 @@ function render(data, opts) {
 
 
   const A4_STYLES = { modern: 'Modern', classic: 'Classic', minimal: 'Minimal', bold: 'Bold', elegant: 'Elegant' };
-  const style = A4_STYLES[opts.style] ? opts.style : 'modern';
+  const style = A4_STYLES[opts.style] ? opts.style : (A4_STYLES[bc.invoice_style] ? bc.invoice_style : 'modern');
   const styleCss = {
     modern: '',
     classic: `
@@ -311,7 +311,7 @@ function render(data, opts) {
   }
 
   const base = '/invoice/' + encodeURIComponent(opts.token);
-  const fmtLink = (f, label) => `<a class="alt${format === f ? ' on' : ''}" href="${base}?format=${f}${f === 'a4' && style !== 'modern' ? '&style=' + style : ''}">${label}</a>`;
+  const fmtLink = (f, label) => `<a class="alt${format === f ? ' on' : ''}" href="${base}?format=${f}${f === 'a4' ? '&style=' + style : ''}">${label}</a>`;
   const styleBar = format === 'a4' ? `<div class="toolbar" style="margin-top:-6px"><span style="align-self:center;font:600 12px system-ui;color:#555;padding:0 4px">Style:</span>${Object.keys(A4_STYLES).map((k) => `<a class="alt${style === k ? ' on' : ''}" href="${base}?format=a4&style=${k}">${A4_STYLES[k]}</a>`).join('')}</div>` : '';
   const shareText = encodeURIComponent(`${premises.name} - ${docTitle} ${docNo} - ${m(order.total)}\n`);
 
