@@ -12,7 +12,13 @@
     { label: 'Software with heart', src: '/audio/v7.mp3' },
     { label: 'For builders', src: '/audio/v8.mp3' },
     { label: 'Two names', src: '/audio/v9.mp3' },
-    { label: 'Thank you', src: '/audio/v10.mp3' }
+    { label: 'Thank you', src: '/audio/v10.mp3' },
+    { label: 'Why: offline', src: '/audio/w1.mp3' },
+    { label: 'Why: payments', src: '/audio/w2.mp3' },
+    { label: 'Why: every premises', src: '/audio/w3.mp3' },
+    { label: 'Why: kitchen', src: '/audio/w4.mp3' },
+    { label: 'Why: numbers', src: '/audio/w5.mp3' },
+    { label: 'Why: trusted', src: '/audio/w6.mp3' }
   ];
   var i = 0, voice = null, bed = null, playing = false;
   var btn = document.createElement('button');
