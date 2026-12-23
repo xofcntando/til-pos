@@ -14,14 +14,49 @@
   btn.innerHTML = '<span class="hc-ico">&#128266;</span><span class="hc-txt">Hear Ntandomods</span><span class="hc-bars"><i></i><i></i><i></i></span>';
   document.body.appendChild(btn);
 
+
+  /* Romantic ambient background on the login screen: starts on the first tap/keypress
+     (browsers block autoplay), loops softly, and can be muted (remembered on this device). */
+  var amb = null, ambOn = (function () { try { return localStorage.getItem('til_amb') !== 'off'; } catch (e) { return true; } })();
+  var ambBtn = document.createElement('button');
+  ambBtn.type = 'button'; ambBtn.className = 'hear-chip amb-chip hidden'; ambBtn.title = 'Background music';
+  document.body.appendChild(ambBtn);
+  function ambPaint() { ambBtn.innerHTML = ambOn ? '&#127925; Music on' : '&#127925; Music off'; ambBtn.classList.toggle('muted', !ambOn); }
+  function ambFade(to, ms) {
+    if (!amb) return;
+    var a = amb, step = (to - a.volume) / (ms / 60 || 1);
+    var t = setInterval(function () {
+      var v = a.volume + step;
+      if ((step > 0 && v >= to) || (step <= 0 && v <= to)) { a.volume = Math.max(0, Math.min(1, to)); clearInterval(t); if (to === 0) a.pause(); return; }
+      a.volume = Math.max(0, Math.min(1, v));
+    }, 60);
+  }
+  function ambStart() {
+    if (!ambOn || playing) return;
+    var l = document.getElementById('login'); if (!l || l.classList.contains('hidden')) return;
+    if (!amb) { amb = new Audio('/audio/bed.mp3'); amb.loop = true; amb.volume = 0; }
+    if (amb.paused) { var pr = amb.play(); if (pr && pr.catch) pr.catch(function () {}); }
+    ambFade(0.16, 2500);
+  }
+  function ambStop() { ambFade(0, 800); }
+  ambBtn.addEventListener('click', function () {
+    ambOn = !ambOn; try { localStorage.setItem('til_amb', ambOn ? 'on' : 'off'); } catch (e) { /* ignore */ }
+    ambPaint(); ambOn ? ambStart() : ambStop();
+  });
+  ambPaint();
+  var firstGesture = function () { ambStart(); };
+  ['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, firstGesture, { passive: true }); });
+
   function stop() {
     playing = false; btn.classList.remove('on');
     btn.querySelector('.hc-txt').textContent = 'Hear Ntandomods';
     if (voice) { voice.pause(); voice = null; }
     if (bed) { bed.pause(); bed = null; }
+    if (typeof ambStart === 'function') ambStart();
   }
   function play() {
     stop();
+    ambStop();
     var v = VOICES[i % VOICES.length]; i++;
     voice = new Audio(v.src); voice.volume = 1;
     bed = new Audio('/audio/bed.mp3'); bed.volume = 0.22; bed.loop = true;
@@ -44,8 +79,8 @@
   function sync() {
     var l = document.getElementById('login');
     var show = l && !l.classList.contains('hidden');
-    btn.classList.toggle('hidden', !show);
-    if (!show && playing) stop();
+    btn.classList.toggle('hidden', !show); ambBtn.classList.toggle('hidden', !show);
+    if (!show) { if (playing) stop(); ambStop(); } else ambStart();
   }
   var l = document.getElementById('login');
   if (l) new MutationObserver(sync).observe(l, { attributes: true, attributeFilter: ['class'] });
