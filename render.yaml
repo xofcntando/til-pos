@@ -19,3 +19,11 @@ services:
         value: https://bczzuybrghmzwloumkcq.supabase.co
       - key: SUPABASE_PUBLISHABLE_KEY
         value: sb_publishable_kVakCj8V_d_TefoXrBz-2g_bQxb9iQG
+      - key: MICRO_ALERT_URL
+        sync: false
+      - key: MICRO_ALERT_SECRET
+        sync: false
+      - key: MICRO_ALERT_CHAT
+        sync: false
+      - key: REPORT_HOUR
+        sync: false
