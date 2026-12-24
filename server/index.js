@@ -527,8 +527,14 @@ app.post('/api/shift/close', requireRole('operator'), async (req, res) => {
     `counted ${counted.toFixed(2)} expected ${expected.toFixed(2)} variance ${variance.toFixed(2)} | started ${shift.opened_at} ended ${closedAt} (${Math.max(0, Math.round((new Date(closedAt) - new Date(shift.opened_at)) / 60000))} min)`,
     variance);
 
+  const closedShift = await db.prepare('SELECT * FROM shifts WHERE id = ?').get(shift.id);
+  // Optional: forward a shift-closed alert to Ladybug Micro (disabled unless MICRO_ALERT_URL is set).
+  try {
+    require('./micro-alerts').sendShiftClosed(closedShift, { expected, variance }).catch(() => {});
+  } catch (_) { /* optional integration */ }
+
   res.json({
-    shift: await db.prepare('SELECT * FROM shifts WHERE id = ?').get(shift.id),
+    shift: closedShift,
     expected, variance, mobile_expected: mobileExpected, mobile_variance: mobileVar
   });
 });
@@ -1439,6 +1445,9 @@ require('./api8')(app, {
   events: liveHub
 });
 
+/* Ntando Till x Ladybug Micro machine API (X-API-Key). */
+require('./micro')(app, { db, requireAdmin, fail, money, bizDate, nowISO });
+
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 // The service worker must always be revalidated so updates reach tills quickly.
 app.get('/sw.js', (req, res) => {
@@ -1470,6 +1479,7 @@ async function startServer() {
   const { initDB } = require('./db');
   await initDB();
   await db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(nowISO());
+  try { require('./micro-alerts').startDaily(); } catch (e) { console.error('[til] micro alerts failed to start:', e.message); }
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[til] listening on :${PORT}  db=postgres  tz=${TZ}`);
   });
