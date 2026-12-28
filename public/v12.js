@@ -3,6 +3,14 @@
    accepted by the server once the payment reference is verified Paid. Fail-safe: does nothing if the gateway is off. */
 (function () {
   'use strict';
+  var st = document.createElement('style');
+  st.textContent = '#splitRows .split-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}' +
+    '#splitRows .split-row select,#splitRows .split-row input{background:#0f172a!important;color:#f8fafc!important;border:1px solid #475569!important;border-radius:8px;padding:9px 10px;font-size:14px;min-width:0}' +
+    '#splitRows .split-row select{flex:1 1 110px;text-transform:capitalize}#splitRows .split-row input[data-pa]{flex:1 1 90px}#splitRows .split-row input[data-pr]{flex:2 1 140px}' +
+    '#splitRows .split-row select option{background:#0f172a;color:#f8fafc}' +
+    '#splitRows .v12-req{background:#ff7a18;color:#111;border:0;border-radius:8px;padding:9px 12px;font-weight:700;flex:1 1 100%}' +
+    '#splitRows .v12-off{flex:1 1 100%;font-size:12px;opacity:.7}';
+  document.head.appendChild(st);
   var WALLETS = ['ecocash', 'onemoney', 'innbucks', 'omari'];
   var cfg = null;
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -16,7 +24,7 @@
     var wrap = document.getElementById('splitRows');
     if (!wrap) return;
     loadCfg().then(function (c) {
-      if (!c.enabled) return;
+      if (!c.enabled) { Array.prototype.forEach.call(wrap.querySelectorAll('.split-row'), function (row) { var sel = row.querySelector('select[data-pm]'); var h = row.querySelector('.v12-off'); var w = sel && WALLETS.indexOf(sel.value) >= 0; if (w && !h) { h = document.createElement('div'); h.className = 'v12-off'; h.textContent = 'Manual entry. Live wallet prompts are off (PAYNOW_MODE not set on the server).'; row.appendChild(h); } else if (!w && h) h.remove(); }); return; }
       Array.prototype.forEach.call(wrap.querySelectorAll('.split-row'), function (row) {
         var sel = row.querySelector('select[data-pm]');
         if (!sel) return;
@@ -40,7 +48,7 @@
   function overlay(html) {
     var o = document.createElement('div');
     o.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:99999;display:flex;align-items:center;justify-content:center';
-    o.innerHTML = '<div style="background:var(--surface,#fff);color:var(--text,#111);padding:22px;border-radius:14px;max-width:360px;width:90%;text-align:center;font-family:inherit">' + html + '</div>';
+    o.innerHTML = '<div style="background:#fff;color:#111;padding:22px;border-radius:14px;max-width:360px;width:90%;text-align:center;font-family:inherit">' + html + '</div>';
     document.body.appendChild(o);
     return o;
   }
@@ -64,7 +72,7 @@
         else if (s.needs_otp) extra += '<input id="v12otp" placeholder="OTP from SMS" style="width:100%;padding:10px;margin:10px 0;font-size:18px;text-align:center"><button id="v12otpGo" class="btn">Submit OTP</button>';
         else extra += '<p style="opacity:.8">Customer must approve on their phone and enter their PIN.</p>';
         box.innerHTML = '<h3 style="margin:0 0 6px">' + esc(method.toUpperCase()) + ' $' + amount.toFixed(2) + '</h3><div style="opacity:.7">' + esc(phone) + '</div>' + extra +
-          '<p><b>' + (s.paid ? 'Paid' : esc(s.status)) + '</b></p><button id="v12cancel" class="btn btn-ghost">' + (s.paid ? 'Done' : 'Cancel') + '</button>';
+          '<p><b>' + (s.paid ? 'Paid' : esc(s.status)) + '</b></p><button id="v12cancel" class="btn" style="background:#1f2937;color:#fff">' + (s.paid ? 'Done' : 'Cancel') + '</button>';
         var c = box.querySelector('#v12cancel'); if (c) c.onclick = function () { stop = true; o.remove(); btn.disabled = false; };
         var g = box.querySelector('#v12otpGo');
         if (g) g.onclick = function () { window.api('/api/pay/mobile/' + p.reference + '/otp', { method: 'POST', body: { otp: box.querySelector('#v12otp').value } }).then(paint, function (e) { note(e.message, 'bad'); }); };
@@ -94,6 +102,7 @@
     }, function (e) { btn.disabled = false; note(e.message, 'bad'); });
   }
 
+  document.addEventListener('change', function (e) { if (e.target && e.target.matches && e.target.matches('#splitRows select')) setTimeout(decorate, 80); }, true);
   var t = null;
   new MutationObserver(function () { clearTimeout(t); t = setTimeout(decorate, 60); }).observe(document.body, { childList: true, subtree: true });
 })();
