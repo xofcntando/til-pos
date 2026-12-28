@@ -1417,7 +1417,7 @@ require('./api3')(app, {
 });
 
 /* v12: Paynow mobile money (EcoCash / OneMoney / InnBucks / O'mari) + ZIMRA FDMS fiscalisation. */
-require('./paynow')(app, { db, requireRole, requireBackOffice, scopeOf, audit, fail, money, nowISO });
+require('./paynow')(app, { db, requireRole, requireBackOffice, requireAdmin, scopeOf, audit, fail, money, nowISO });
 require('./zimra')(app, { db, requireAuth, requireBackOffice, requireAdmin, scopeOf, audit, fail, nowISO });
 
 require('./api9')(app, { db, requireBackOffice, scopeOf, fail, bizDate, nowISO });

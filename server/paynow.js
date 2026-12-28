@@ -17,8 +17,13 @@ const WALLETS = ['ecocash', 'onemoney', 'innbucks', 'omari'];
 const PAID = new Set(['paid', 'awaiting delivery', 'delivered']);
 const URL_REMOTE = 'https://www.paynow.co.zw/interface/remotetransaction';
 
-const mode = () => (process.env.PAYNOW_MODE || '').toLowerCase();
-const enabled = () => mode() === 'live' || mode() === 'sim';
+/* Modes: off | sim (fake gateway) | test (real Paynow, integration in test mode) | live. Settings saved in the
+ * back office (payment_settings table) win over environment variables. */
+const MODES = ['off', 'sim', 'test', 'live'];
+let S = { mode: '', id: '', key: '', email: '', base: '' };
+const mode = () => (S.mode || '').toLowerCase();
+const enabled = () => ['sim', 'test', 'live'].includes(mode());
+const integId = () => S.id; const integKey = () => S.key; const authEmail = () => S.email; const baseUrl = () => S.base;
 
 function hashOf(values, key) {
   return crypto.createHash('sha512').update(values.join('') + key, 'utf8').digest('hex').toUpperCase();
@@ -29,14 +34,14 @@ function parse(text) {
   return { pairs: out, map };
 }
 function verify(text) {
-  const key = process.env.PAYNOW_INTEGRATION_KEY || '';
+  const key = integKey();
   const { pairs, map } = parse(text);
   const got = (map.hash || '').toUpperCase();
   const calc = hashOf(pairs.filter(([k]) => k.toLowerCase() !== 'hash').map(([, v]) => v), key);
   return { ok: !!got && got === calc, map };
 }
 async function post(url, pairs) {
-  const key = process.env.PAYNOW_INTEGRATION_KEY || '';
+  const key = integKey();
   const body = new URLSearchParams();
   for (const [k, v] of pairs) body.append(k, v);
   body.append('hash', hashOf(pairs.map(([, v]) => v), key));
@@ -45,7 +50,42 @@ async function post(url, pairs) {
 }
 
 module.exports = function register(app, ctx) {
-  const { db, requireRole, requireBackOffice, scopeOf, audit, fail, money, nowISO } = ctx;
+  const { db, requireRole, requireBackOffice, requireAdmin, scopeOf, audit, fail, money, nowISO } = ctx;
+
+  async function loadSettings() {
+    const rows = await db.prepare('SELECT key, value FROM payment_settings').all();
+    const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    const pick = (k, env) => (m[k] !== undefined && m[k] !== null && m[k] !== '' ? m[k] : (process.env[env] || ''));
+    S = { mode: pick('paynow_mode', 'PAYNOW_MODE'), id: pick('paynow_id', 'PAYNOW_INTEGRATION_ID'), key: pick('paynow_key', 'PAYNOW_INTEGRATION_KEY'),
+      email: pick('paynow_email', 'PAYNOW_AUTH_EMAIL'), base: pick('paynow_base_url', 'PUBLIC_BASE_URL') };
+    if (m.paynow_mode === 'off') S.mode = 'off';
+  }
+  loadSettings().catch((e) => console.error('[paynow] settings', e.message));
+
+  app.get('/api/pay/settings', requireAdmin, async (req, res) => {
+    await loadSettings();
+    res.json({ mode: mode() || 'off', modes: MODES, integration_id: S.id, key_set: !!S.key, auth_email: S.email, public_base_url: S.base,
+      callback_url: (S.base ? S.base.replace(/\/$/, '') : '') + '/api/pay/paynow/result',
+      sim_numbers: { success: 'any number (confirms in ~6s)', delayed: '0772222222 (~30s)', cancelled: '0773333333', insufficient_balance: '0774444444' } });
+  });
+  app.put('/api/pay/settings', requireAdmin, async (req, res) => {
+    const b = req.body || {};
+    const set = (k, v) => db.prepare('INSERT INTO payment_settings (key, value, updated_at) VALUES (?,?,?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at').run(k, v, nowISO());
+    if (b.mode !== undefined) {
+      if (!MODES.includes(b.mode)) return fail(res, 400, 'mode must be off, sim, test or live');
+      await set('paynow_mode', b.mode);
+    }
+    if (b.integration_id !== undefined) await set('paynow_id', String(b.integration_id).trim());
+    if (b.integration_key) await set('paynow_key', String(b.integration_key).trim());
+    if (b.auth_email !== undefined) await set('paynow_email', String(b.auth_email).trim());
+    if (b.public_base_url !== undefined) await set('paynow_base_url', String(b.public_base_url).trim());
+    await loadSettings();
+    if ((mode() === 'test' || mode() === 'live') && (!S.id || !S.key || !S.email)) {
+      return res.json({ ok: true, warning: 'Mode saved, but integration ID, key and merchant email are needed before payments will work.', mode: mode() });
+    }
+    await audit(req.user, 'PAYNOW_SETTINGS', `mode ${mode() || 'off'}`, 0);
+    res.json({ ok: true, mode: mode() || 'off' });
+  });
 
   const normPhone = (p) => String(p || '').replace(/[^\d]/g, '').replace(/^263/, '0');
   const newRef = (pid) => `TILP${pid}-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`.toUpperCase();
@@ -84,7 +124,11 @@ module.exports = function register(app, ctx) {
     if (PAID.has(row.status) || ['cancelled', 'failed', 'amount_mismatch', 'refunded'].includes(row.status)) return row;
     if (mode() === 'sim') {
       const age = Date.now() - new Date(row.created_at).getTime();
-      if (age > 6000 && row.status === 'sent') return apply(row, { status: 'Paid', paynowreference: 'SIM' + row.id, amount: String(row.amount) });
+      if (row.status !== 'sent') return row;
+      if (row.phone === '0773333333' && age > 4000) return apply(row, { status: 'Cancelled' });
+      if (row.phone === '0774444444' && age > 4000) { await db.prepare("UPDATE mobile_payments SET error='Insufficient balance' WHERE id=?").run(row.id); return apply(row, { status: 'Cancelled' }); }
+      const wait = row.phone === '0772222222' ? 30000 : 6000;
+      if (age > wait) return apply(row, { status: 'Paid', paynowreference: 'SIM' + row.id, amount: String(row.amount) });
       return row;
     }
     if (!row.poll_url) return row;
@@ -101,7 +145,8 @@ module.exports = function register(app, ctx) {
   });
 
   app.post('/api/pay/mobile/initiate', requireRole('operator', 'manager'), async (req, res) => {
-    if (!enabled()) return fail(res, 503, 'Mobile money gateway is not configured (set PAYNOW_MODE).');
+    if (!enabled()) return fail(res, 503, 'Mobile money gateway is off. An admin can switch it on in Fiscal & Mobile Money settings.');
+    if ((mode() === 'test' || mode() === 'live') && !(integId() && integKey() && authEmail())) return fail(res, 503, 'Paynow integration ID, key and merchant email are not set yet.');
     const b = req.body || {};
     const method = String(b.method || '').toLowerCase();
     if (!WALLETS.includes(method)) return fail(res, 400, 'Unsupported wallet');
@@ -126,12 +171,12 @@ module.exports = function register(app, ctx) {
       return res.json(view(row));
     }
     try {
-      const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
+      const base = baseUrl().replace(/\/$/, '');
       const pairs = [
-        ['id', process.env.PAYNOW_INTEGRATION_ID || ''], ['reference', reference], ['amount', amount.toFixed(2)],
+        ['id', integId()], ['reference', reference], ['amount', amount.toFixed(2)],
         ['additionalinfo', `Till sale ${reference}`], ['returnurl', base || 'https://paynow.co.zw'],
         ['resulturl', base ? base + '/api/pay/paynow/result' : 'https://paynow.co.zw'],
-        ['authemail', process.env.PAYNOW_AUTH_EMAIL || ''], ['phone', phone], ['method', method], ['status', 'Message']
+        ['authemail', authEmail()], ['phone', phone], ['method', method], ['status', 'Message']
       ];
       const text = await post(URL_REMOTE, pairs);
       const v = verify(text);
@@ -164,7 +209,7 @@ module.exports = function register(app, ctx) {
     if (!row || !row.remote_otp_url) return fail(res, 404, 'No OTP step for this payment');
     if (mode() === 'sim') { row = await apply(row, { status: 'Paid', amount: String(row.amount) }); return res.json(view(row)); }
     try {
-      const text = await post(row.remote_otp_url, [['id', process.env.PAYNOW_INTEGRATION_ID || ''], ['otp', String(req.body.otp || '')], ['status', 'Message']]);
+      const text = await post(row.remote_otp_url, [['id', integId()], ['otp', String(req.body.otp || '')], ['status', 'Message']]);
       const v = verify(text);
       if (!v.ok) return fail(res, 502, 'Gateway reply failed signature check');
       if (String(v.map.status).toLowerCase() === 'error') return fail(res, 400, v.map.error || 'OTP rejected');

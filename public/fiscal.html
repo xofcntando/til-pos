@@ -1,13 +1,31 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Fiscal &amp; Mobile Money - Ntando Till</title>
-<style>body{font:14px/1.5 system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;background:#0f1115;color:#e8e8e8}
-h1{font-size:20px}section{background:#181b22;border-radius:12px;padding:16px;margin:14px 0}input,select,button{padding:8px;margin:3px;border-radius:8px;border:1px solid #333;background:#0f1115;color:#fff}
-button{background:#ff7a18;border:0;color:#111;font-weight:600;cursor:pointer}table{width:100%;border-collapse:collapse}td,th{padding:5px;text-align:left;border-bottom:1px solid #2a2e38;font-size:13px}.bad{color:#f87171}.ok{color:#4ade80}pre{white-space:pre-wrap}</style></head><body>
-<h1>ZIMRA fiscalisation &amp; mobile money</h1><p><a href="/" style="color:#ff7a18">&larr; Back to till</a> (sign in there first, as admin or manager)</p>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--text:#111827;--muted:#4b5563;--line:#cbd5e1;--brand:#c2410c;--brand-bg:#fff7ed;--ok:#047857;--bad:#b91c1c}
+*{box-sizing:border-box}
+body{font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:920px;margin:0 auto;padding:20px 16px 60px;background:var(--bg);color:var(--text)}
+h1{font-size:24px;margin:8px 0 4px}h2{font-size:19px;margin:0 0 12px;color:var(--text)}
+a{color:var(--brand);font-weight:600}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+input,select{width:100%;max-width:340px;padding:11px 12px;margin:5px 6px 5px 0;border-radius:10px;border:1.5px solid #64748b;background:#fff;color:var(--text);font-size:16px}
+input::placeholder{color:#6b7280}input:focus,select:focus{outline:3px solid #fdba74;border-color:var(--brand)}
+button{padding:11px 16px;margin:5px 6px 5px 0;border-radius:10px;border:0;background:var(--brand);color:#fff;font-weight:700;font-size:15px;cursor:pointer}
+button:hover{filter:brightness(1.1)}
+details{margin-top:10px;padding:10px;background:var(--brand-bg);border-radius:10px}summary{cursor:pointer;font-weight:700;color:var(--brand)}
+table{width:100%;border-collapse:collapse;margin-top:8px;font-size:15px}th{background:#e2e8f0;text-align:left;padding:8px}td{padding:8px;border-bottom:1px solid var(--line)}
+.ok{color:var(--ok);font-weight:700}.bad{color:var(--bad);font-weight:700}
+pre{white-space:pre-wrap;background:#f1f5f9;border:1px solid var(--line);border-radius:10px;padding:12px;color:var(--text);font-size:14px;margin:10px 0 0;overflow:auto}
+#pmsg{font-weight:700;color:var(--ok)}
+</style></head><body>
+<h1>ZIMRA fiscalisation &amp; mobile money</h1><p><a href="/">&larr; Back to till</a> &middot; sign in there first as admin or manager</p>
 <section><h2>ZIMRA FDMS</h2><div>Premises ID <input id="pid" type="number" size="4" style="width:80px"> <button onclick="st()">Status</button> <button onclick="retry()">Retry failed</button> <button onclick="closeDay()">Close fiscal day</button></div><pre id="st"></pre>
 <details><summary>Register device (admin, once per premises)</summary>
 <input id="did" placeholder="Device ID"><input id="ser" placeholder="Serial no"><input id="key" placeholder="Activation key (8 chars)"><input id="tin" placeholder="Taxpayer TIN"><input id="vat" placeholder="VAT no"><input id="tid" placeholder="FDMS taxID (optional)">
 <select id="env"><option>sim</option><option>test</option><option>prod</option></select><button onclick="reg()">Register</button></details></section>
+<section><h2>Paynow settings (admin)</h2>
+<div>Mode <select id="pmode"><option value="off">Off (manual entry)</option><option value="sim">Sim (fake gateway, training)</option><option value="test">Test (real Paynow, test-mode integration)</option><option value="live">Live (real money)</option></select></div>
+<div><input id="pid2" placeholder="Integration ID"><input id="pkey" type="password" placeholder="Integration key (blank = keep)"><input id="pem" placeholder="Merchant email"><input id="pbase" placeholder="https://ntandotil.flashhub.net" size="30"></div>
+<button onclick="savePay()">Save</button> <span id="pmsg"></span><pre id="phelp"></pre></section>
 <section><h2>Mobile payments (Paynow)</h2><button onclick="mp()">Refresh</button><div id="mp"></div></section>
 <script>
 const $=id=>document.getElementById(id);
@@ -18,5 +36,8 @@ const st=()=>show(()=>j('/api/zimra/status?'+q()));
 const retry=()=>show(()=>j('/api/zimra/retry',{method:'POST',body:{premises_id:Number($('pid').value)}}));
 const closeDay=()=>confirm('Close the fiscal day now?')&&show(()=>j('/api/zimra/close-day',{method:'POST',body:{premises_id:Number($('pid').value)}}));
 const reg=()=>show(()=>j('/api/zimra/register',{method:'POST',body:{premises_id:Number($('pid').value),device_id:$('did').value,serial_no:$('ser').value,activation_key:$('key').value,taxpayer_tin:$('tin').value,vat_no:$('vat').value,tax_id:$('tid').value,env:$('env').value}}));
-async function mp(){try{const d=await j('/api/backoffice/mobile-payments');$('mp').innerHTML='<p>Gateway mode: <b>'+d.mode+'</b></p><table><tr><th>Ref</th><th>Wallet</th><th>Phone</th><th>Amount</th><th>Status</th><th>Sale</th></tr>'+d.payments.map(p=>`<tr><td>${p.reference}</td><td>${p.method}</td><td>${p.phone||''}</td><td>${Number(p.amount).toFixed(2)}</td><td class="${p.paid?'ok':''}">${p.status}</td><td>${p.order_id||'-'}</td></tr>`).join('')+'</table>'}catch(e){$('mp').textContent='Error: '+e.message}}
+async function loadPay(){try{const d=await j('/api/pay/settings');$('pmode').value=d.mode;$('pid2').value=d.integration_id||'';$('pem').value=d.auth_email||'';$('pbase').value=d.public_base_url||location.origin;$('pkey').placeholder=d.key_set?'Integration key saved (blank = keep)':'Integration key';$('phelp').textContent='Result URL for Paynow: '+location.origin+'/api/pay/paynow/result\nSim test numbers: '+JSON.stringify(d.sim_numbers,null,1)}catch(e){$('pmsg').textContent='Admin sign-in needed: '+e.message}}
+async function savePay(){try{const r=await j('/api/pay/settings',{method:'PUT',body:{mode:$('pmode').value,integration_id:$('pid2').value,integration_key:$('pkey').value,auth_email:$('pem').value,public_base_url:$('pbase').value}});$('pmsg').style.color=r.warning?'#b45309':'#047857';$('pmsg').textContent=r.warning||('Saved: mode '+r.mode);$('pkey').value='';loadPay();mp()}catch(e){$('pmsg').textContent='Error: '+e.message}}
+loadPay();mp();
+async function mp(){try{const d=await j('/api/backoffice/mobile-payments');$('mp').innerHTML='<p>Gateway mode: <b>'+d.mode+'</b></p><table><tr><th>Ref</th><th>Wallet</th><th>Phone</th><th>Amount</th><th>Status</th><th>Sale</th></tr>'+d.payments.map(p=>`<tr><td>${p.reference}</td><td>${p.method}</td><td>${p.phone||''}</td><td>${Number(p.amount).toFixed(2)}</td><td class="${p.paid?'ok':(['failed','cancelled','amount_mismatch'].includes(p.status)?'bad':'')}">${p.status}</td><td>${p.order_id||'-'}</td></tr>`).join('')+'</table>'}catch(e){$('mp').textContent='Error: '+e.message}}
 </script></body></html>
