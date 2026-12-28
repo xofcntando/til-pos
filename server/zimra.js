@@ -287,6 +287,42 @@ module.exports = function register(app, ctx) {
     } catch (e) { fail(res, 409, e.message); }
   });
 
+
+  /* Demo: sim device + fiscalise recent sales + show the signed receipts. Never touches test/prod devices. */
+  app.post('/api/zimra/demo', requireBackOffice, async (req, res) => {
+    const pid = pidOf(req); if (!pid) return fail(res, 400, 'premises_id required');
+    try {
+      let dev = await device(pid);
+      if (dev && dev.env !== 'sim') return fail(res, 409, 'This premises has a real ZIMRA device (' + dev.env + '). The demo only runs on a sim device.');
+      if (!dev) {
+        const prem = await db.prepare('SELECT code, tax_rate FROM premises WHERE id = ?').get(pid);
+        if (!prem) return fail(res, 404, 'Unknown premises');
+        const { key } = makeKeyAndCsr(9000 + Number(pid), 'DEMO-' + prem.code);
+        await db.prepare('INSERT INTO fiscal_devices (premises_id, device_id, serial_no, env, private_key, taxpayer_name, taxpayer_tin, tax_id, registered_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+          .run(pid, 9000 + Number(pid), 'DEMO-' + prem.code, 'sim', key, 'Demo Taxpayer (Pvt) Ltd', '0000000000', 1, nowISO(), nowISO());
+        dev = await device(pid);
+      }
+      const orders = await db.prepare("SELECT id FROM orders WHERE premises_id = ? AND status != 'void' ORDER BY id DESC LIMIT 5").all(pid);
+      if (!orders.length) return fail(res, 409, 'No sales yet. Ring up a sale at the till first, then run the demo again.');
+      for (const o of orders.reverse()) {
+        await db.prepare("INSERT INTO fiscal_queue (order_id, premises_id, kind, status, created_at) VALUES (?,?,'invoice','pending',?) ON CONFLICT DO NOTHING").run(o.id, pid, nowISO());
+      }
+      await drain();
+      const rows = await db.prepare("SELECT q.*, o.ref, o.total FROM fiscal_queue q JOIN orders o ON o.id = q.order_id WHERE q.premises_id = ? ORDER BY q.id DESC LIMIT 5").all(pid);
+      dev = await device(pid);
+      res.json({
+        device: { device_id: dev.device_id, serial_no: dev.serial_no, env: dev.env, taxpayer_tin: dev.taxpayer_tin, day_no: dev.day_no, day_status: dev.day_status },
+        receipts: rows.reverse().map((r) => {
+          const w = r.receipt_json ? JSON.parse(r.receipt_json) : null; const rc = w && w.receipt;
+          return { order_ref: r.ref, status: r.status, error: r.last_error, receipt_id: r.receipt_id, verification_code: r.verification_code,
+            counter: rc && rc.receiptCounter, global_no: rc && rc.receiptGlobalNo, date: rc && rc.receiptDate, total: r.total,
+            tax: rc && rc.receiptTaxes.reduce((a, t) => a + t.taxAmount, 0), lines: rc && rc.receiptLines.length,
+            payments: rc && rc.receiptPayments, hash: rc && rc.receiptDeviceSignature.hash, signature: rc && rc.receiptDeviceSignature.signature };
+        })
+      });
+    } catch (e) { fail(res, 500, e.message); }
+  });
+
   app.get('/api/orders/:id/fiscal', ctx.requireAuth, async (req, res) => {
     const q = await db.prepare("SELECT status, receipt_id, verification_code, last_error FROM fiscal_queue WHERE order_id = ? AND kind='invoice'").get(Number(req.params.id));
     res.json(q || { status: 'none' });
