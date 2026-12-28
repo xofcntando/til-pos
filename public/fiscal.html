@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fiscal &amp; Mobile Money - Ntando Till</title>
+<style>body{font:14px/1.5 system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;background:#0f1115;color:#e8e8e8}
+h1{font-size:20px}section{background:#181b22;border-radius:12px;padding:16px;margin:14px 0}input,select,button{padding:8px;margin:3px;border-radius:8px;border:1px solid #333;background:#0f1115;color:#fff}
+button{background:#ff7a18;border:0;color:#111;font-weight:600;cursor:pointer}table{width:100%;border-collapse:collapse}td,th{padding:5px;text-align:left;border-bottom:1px solid #2a2e38;font-size:13px}.bad{color:#f87171}.ok{color:#4ade80}pre{white-space:pre-wrap}</style></head><body>
+<h1>ZIMRA fiscalisation &amp; mobile money</h1><p><a href="/" style="color:#ff7a18">&larr; Back to till</a> (sign in there first, as admin or manager)</p>
+<section><h2>ZIMRA FDMS</h2><div>Premises ID <input id="pid" type="number" size="4" style="width:80px"> <button onclick="st()">Status</button> <button onclick="retry()">Retry failed</button> <button onclick="closeDay()">Close fiscal day</button></div><pre id="st"></pre>
+<details><summary>Register device (admin, once per premises)</summary>
+<input id="did" placeholder="Device ID"><input id="ser" placeholder="Serial no"><input id="key" placeholder="Activation key (8 chars)"><input id="tin" placeholder="Taxpayer TIN"><input id="vat" placeholder="VAT no"><input id="tid" placeholder="FDMS taxID (optional)">
+<select id="env"><option>sim</option><option>test</option><option>prod</option></select><button onclick="reg()">Register</button></details></section>
+<section><h2>Mobile payments (Paynow)</h2><button onclick="mp()">Refresh</button><div id="mp"></div></section>
+<script>
+const $=id=>document.getElementById(id);
+async function j(p,o){const r=await fetch(p,{credentials:'same-origin',headers:{'Content-Type':'application/json'},...o,body:o&&o.body?JSON.stringify(o.body):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||d.message||r.status);return d}
+const show=async f=>{try{$('st').textContent=JSON.stringify(await f(),null,2)}catch(e){$('st').textContent='Error: '+e.message}};
+const q=()=>'premises_id='+($('pid').value||'');
+const st=()=>show(()=>j('/api/zimra/status?'+q()));
+const retry=()=>show(()=>j('/api/zimra/retry',{method:'POST',body:{premises_id:Number($('pid').value)}}));
+const closeDay=()=>confirm('Close the fiscal day now?')&&show(()=>j('/api/zimra/close-day',{method:'POST',body:{premises_id:Number($('pid').value)}}));
+const reg=()=>show(()=>j('/api/zimra/register',{method:'POST',body:{premises_id:Number($('pid').value),device_id:$('did').value,serial_no:$('ser').value,activation_key:$('key').value,taxpayer_tin:$('tin').value,vat_no:$('vat').value,tax_id:$('tid').value,env:$('env').value}}));
+async function mp(){try{const d=await j('/api/backoffice/mobile-payments');$('mp').innerHTML='<p>Gateway mode: <b>'+d.mode+'</b></p><table><tr><th>Ref</th><th>Wallet</th><th>Phone</th><th>Amount</th><th>Status</th><th>Sale</th></tr>'+d.payments.map(p=>`<tr><td>${p.reference}</td><td>${p.method}</td><td>${p.phone||''}</td><td>${Number(p.amount).toFixed(2)}</td><td class="${p.paid?'ok':''}">${p.status}</td><td>${p.order_id||'-'}</td></tr>`).join('')+'</table>'}catch(e){$('mp').textContent='Error: '+e.message}}
+</script></body></html>

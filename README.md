@@ -915,3 +915,20 @@ Designed and built by **NK-Mods x Ntandomods**.
 
 The credit appears on the login screen, in the back-office sidebar, on every printed invoice,
 and in the `/api/health` payload.
+
+## 11. v12: mobile money and ZIMRA fiscalisation
+
+**Mobile money (Paynow: EcoCash, OneMoney, InnBucks, O'mari).** Set `PAYNOW_MODE=live`, `PAYNOW_INTEGRATION_ID`,
+`PAYNOW_INTEGRATION_KEY`, `PAYNOW_AUTH_EMAIL` and `PUBLIC_BASE_URL`. `PAYNOW_MODE=sim` fakes the gateway for training.
+At the till, pick a wallet in the split-payment row and tap **Request payment**; the customer approves on their phone (or
+enters the InnBucks code / O'mari OTP). The server only accepts a wallet tender at checkout when its reference is a
+hash-verified Paynow payment that is Paid, unused, same premises and same amount. With the gateway off, behaviour is unchanged.
+Paynow result callback: `POST /api/pay/paynow/result`. Back office list: `GET /api/backoffice/mobile-payments`.
+
+**ZIMRA FDMS.** Open `/fiscal.html` as admin, register the device per premises (device ID, serial, 8-char activation key,
+env `sim` / `test` / `prod`). Every sale is queued in `fiscal_queue` and submitted in strict order (receipt counter, global no,
+previous-hash chain, ECDSA P-256 signature, mTLS). Offline or FDMS down: the till keeps trading and the queue drains every 30s.
+`POST /api/zimra/close-day` closes the fiscal day with signed counters. Before going live, confirm route paths (`FDMS_PATHS`)
+and the signature string against ZIMRA's Swagger and pass their test-case certification. Not yet implemented: credit notes for refunds.
+
+Migration: `supabase/migrations/0005_paynow_zimra.sql` (applied on boot).

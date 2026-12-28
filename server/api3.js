@@ -14,7 +14,7 @@
 const crypto = require('crypto');
 const { ORDER_TYPES, getVertical, verticalList, VERTICAL_KEYS } = require('./verticals');
 
-const METHODS = ['cash', 'card', 'mobile', 'voucher', 'transfer', 'innbucks', 'ecocash', 'onemoney', 'account', 'credit'];
+const METHODS = ['cash', 'card', 'mobile', 'voucher', 'transfer', 'innbucks', 'ecocash', 'onemoney', 'omari', 'account', 'credit'];
 
 function isoAddDays(iso, n) {
   const d = new Date(iso + 'T12:00:00Z');
@@ -323,6 +323,11 @@ module.exports = function register(app, ctx) {
       }];
     }
 
+    /* v12: wallet tenders (EcoCash / OneMoney / InnBucks / O'mari) must be backed by a verified Paynow payment. */
+    if (app.locals.paynow) {
+      const payErr = await app.locals.paynow.verifyTenders(payments, premises.id);
+      if (payErr) return fail(res, 402, payErr);
+    }
     const paid = money(payments.reduce((s, p) => s + p.amount, 0));
     if (paid + 0.005 < total) {
       return fail(res, 400, `Payments total ${paid.toFixed(2)} but the bill is ${total.toFixed(2)}`);
@@ -461,6 +466,12 @@ module.exports = function register(app, ctx) {
     await fireWebhooks(req.user.premises_id, 'sale', {
       ref, total, order_type: orderType, items: orderItems.length, method
     });
+
+    /* v12: consume the Paynow payments and queue the sale for ZIMRA fiscalisation (never blocks the sale). */
+    try {
+      if (app.locals.paynow) await app.locals.paynow.link(payments, orderId);
+      if (app.locals.zimra) await app.locals.zimra.enqueue(orderId, premises.id);
+    } catch (e) { console.error('[til] v12 post-sale hook failed:', e.message); }
 
     /* v6: fiscal number, live broadcast and the digital-receipt outbox. */
     let fiscalNo = null;

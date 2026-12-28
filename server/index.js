@@ -24,6 +24,7 @@ const SESSION_HOURS = 12;
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '256kb' }));
+app.use('/api/pay/paynow/result', express.urlencoded({ extended: false }));
 
 /* Express 4 does not catch rejected promises from async handlers, so wrap
    every route handler/middleware registered on this app. */
@@ -1414,6 +1415,10 @@ require('./api3')(app, {
   bizHour,
   nowISO
 });
+
+/* v12: Paynow mobile money (EcoCash / OneMoney / InnBucks / O'mari) + ZIMRA FDMS fiscalisation. */
+require('./paynow')(app, { db, requireRole, requireBackOffice, scopeOf, audit, fail, money, nowISO });
+require('./zimra')(app, { db, requireAuth, requireBackOffice, requireAdmin, scopeOf, audit, fail, nowISO });
 
 require('./api9')(app, { db, requireBackOffice, scopeOf, fail, bizDate, nowISO });
 
