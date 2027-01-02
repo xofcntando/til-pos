@@ -767,6 +767,78 @@ All routes are JSON. Authentication is the session cookie.
 | POST | `/api/orders/:id/receipt/share` | operator, manager, admin (scoped) |
 | GET | `/api/receipts/recent|shares` | manager, admin (scoped) |
 | GET | `/api/v8/status` | any signed-in |
+| GET | `/api/v1/summary?date=` | API key (`X-API-Key`) |
+| GET | `/api/v1/top-sellers?date=&limit=` | API key (`X-API-Key`) |
+| GET | `/api/v1/low-stock` | API key (`X-API-Key`) |
+| GET | `/api/v1/turnover?period=day|week|month` | API key (`X-API-Key`) |
+| GET | `/api/v1/pnl?period=day|week|month` | API key (`X-API-Key`) |
+| GET | `/api/v1/shifts?date=` | API key (`X-API-Key`) |
+| GET | `/api/v1/orders/find?ref=` | API key (`X-API-Key`) |
+| GET | `/api/v1/sales?date=` | API key (`X-API-Key`) |
+| GET | `/api/v1/stock` | API key (`X-API-Key`) |
+| POST | `/api/micro/test-alert` | **admin only** |
+
+---
+
+## 11.1 Ladybug Micro integration (Ntando Till <-> Ladybug Micro)
+
+The Ladybug Micro bot/service can read till data with the machine API and receive
+alerts from the till. It is zero-dependency and uses plain HTTP/JSON.
+
+### Machine API key
+
+1. As an admin, create a key: `POST /api/admin/api-keys` with `{ "label": "Ladybug Micro",
+   "premises_id": <id or omit for whole group> }`. The raw key (`til_...`) is shown once.
+2. Send it on every machine request in the **`X-API-Key`** header:
+
+```bash
+curl -H "X-API-Key: til_..." \
+  "https://til-pos-4zky.onrender.com/api/v1/summary?date=2026-12-24"
+```
+
+A key bound to a premises only sees that store; a key with no premises sees the group.
+
+Endpoints: `/api/v1/summary`, `/api/v1/top-sellers`, `/api/v1/low-stock`,
+`/api/v1/turnover`, `/api/v1/pnl`, `/api/v1/shifts`, `/api/v1/orders/find`,
+`/api/v1/sales`, `/api/v1/stock`.
+
+In Ladybug Micro, link the till from WhatsApp (owner only):
+
+```
+.till link https://til-pos-4zky.onrender.com til_...
+.till
+.till stock
+.till turnover week
+.till pnl month
+.till shift
+.till receipt <order-ref>
+```
+
+or set `TIL_URL` and `TIL_API_KEY` on the Micro service. Micro shows the connection on its
+website card (GET `/api/till/status`).
+
+### Alerts (optional, off when env is unset)
+
+Set these on the til-pos Render service:
+
+| Env | Meaning |
+| --- | --- |
+| `MICRO_ALERT_URL` | Micro base URL or full `.../api/till/alert` URL |
+| `MICRO_ALERT_SECRET` | Shared secret sent as `X-Till-Secret` (same as `TIL_ALERT_SECRET` on Micro) |
+| `MICRO_ALERT_CHAT` | Default WhatsApp chat JID to forward alerts to |
+| `REPORT_HOUR` | 0-23 business-timezone hour for a daily summary alert (unset = no daily alert) |
+
+The till posts `{ type: 'daily-summary' | 'low-stock' | 'large-sale' | 'shift-closed',
+text, chatJid }` to `POST <MICRO_ALERT_URL>/api/till/alert` on shift close and, when
+`REPORT_HOUR` is set, once a day. Test it from the back office with an admin session:
+
+```bash
+curl -X POST -H "Content-Type: application/json" -b "til_sid=..." \
+  -d '{"type":"daily-summary"}' https://til-pos-4zky.onrender.com/api/micro/test-alert
+```
+
+On Micro the alert is queued (`GET /api/till/alerts`) and emitted as the `till.alert`
+webhook event; a bot can pick it up and send it to `chatJid` via its WhatsApp socket.
 
 ---
 
